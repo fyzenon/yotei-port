@@ -3,6 +3,15 @@
 A research project that runs **Ghost of Yōtei** (PS5, PPSA26344, v02.002.000) on Windows PC, built from the owner's own legally dumped copy.
 It is a **hybrid**: the game's CPU code runs natively through an HLE runtime, and its GPU work goes through a PS5 GPU emulator with an ahead-of-time shader pipeline.
 
+## ⚠️ This is a PORT, not an emulator
+
+**The game's own x86-64 code runs natively on your PC CPU. Nothing is interpreted or emulated instruction by instruction.**
+The PS5 and the PC share the same CPU architecture (x86-64), so the game binary is loaded and executed directly. Only the PS5 system libraries are replaced with PC versions, and the PS5 GPU shaders are recompiled to Vulkan (SPIR-V) and cached ahead of time.
+
+## ⚠️ هذا بورت، مو محاكي
+
+**كود اللعبة الأصلي يشتغل مباشرة على معالج الـ PC، بدون أي محاكاة للمعالج.** البلايستيشن 5 والـ PC نفس معمارية المعالج (x86-64)، فاللعبة تشتغل مباشرة. اللي يتبدّل بس مكتبات نظام البلايستيشن، وشيدرز كرت الشاشة تتحوّل لـ Vulkan وتنحفظ مسبقاً.
+
 > **No game files are in this repository, and none ever will be.** You need your own PS5 and your own dump. This repo only contains our patches and notes.
 
 ## Status (2026-12-17)
