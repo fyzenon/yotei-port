@@ -1,6 +1,6 @@
-# Yōtei Port — PS5 → PC research port of Ghost of Yōtei
+# Yōtei Port — PS5 → PC port of Ghost of Yōtei
 
-A research project that runs **Ghost of Yōtei** (PS5, PPSA26344, v02.002.000) on Windows PC, built from the owner's own legally dumped copy.
+A port that runs **Ghost of Yōtei** (PS5, PPSA26344, v02.002.000) on Windows PC, built from the owner's own legally dumped copy.
 It is a **hybrid**: the game's CPU code runs natively through an HLE runtime, and its GPU work goes through a PS5 GPU emulator with an ahead-of-time shader pipeline.
 
 ## ⚠️ This is a PORT, not an emulator
@@ -43,7 +43,7 @@ Screenshots show the game running in our port; the game's art belongs to its own
 - **Kyty: flip-pending fix** — the render thread no longer spins forever on `sceVideoOutIsFlipPending`.
 - **Kyty: controller in the background** — `SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS`, so the pad works when another window has focus.
 - **Kyty + AnyPS5: input bridge** — Kyty window keyboard/mouse reaches the game through AnyPS5's own bindings (ABI 1.5 optional callback).
-- **AnyPS5: boot write-watch** — a research tool used to find the spinner gate.
+- **AnyPS5: boot write-watch** — a tool used to find the spinner gate.
 
 `patches/kyty/flat-store-and-d16-tree.patch` is a plain diff of our working tree; it overlaps `flat-d16.patch`.
 
@@ -76,4 +76,4 @@ GPL-2.0, the same as AnyPS5 and Kyty (see `LICENSE`).
 
 ## بالعربي
 
-مشروع بحثي يشغّل Ghost of Yōtei على PC من نسخة اللعبة الأصلية حق صاحبها. وصلنا لين قائمة اختيار التجربة وصفحة نمط الرسوم، والعالم يترسم خلف القائمة. باقي: تحميل العالم كامل، وتوصيل اليد، وبعدها اللعب. ما فيه أي ملف من ملفات اللعبة هنا.
+بورت يشغّل Ghost of Yōtei على PC من نسخة اللعبة الأصلية حق صاحبها. وصلنا لين قائمة اختيار التجربة وصفحة نمط الرسوم، والعالم يترسم خلف القائمة. باقي: تحميل العالم كامل، وتوصيل اليد، وبعدها اللعب. ما فيه أي ملف من ملفات اللعبة هنا.
