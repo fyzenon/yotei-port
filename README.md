@@ -19,6 +19,14 @@ It is a **hybrid**: the game's CPU code runs natively through an HLE runtime, an
 | Shader pre-compile / pipeline cache / journal | ✅ on by default in our run script |
 | Playable | ❌ not yet |
 
+## Screenshots (Kyty window, RTX 4070 Ti)
+
+| Gift screen | Select an Experience (3D world behind the menu) | Graphics mode |
+|---|---|---|
+| ![Gift screen](screenshots/01-gift-screen.png) | ![Select an Experience](screenshots/02-select-experience.png) | ![Graphics mode](screenshots/03-graphics-mode.png) |
+
+Screenshots show the game running in our port; the game's art belongs to its owners.
+
 ## What we changed (see `patches/`)
 
 - **Kyty: FLAT/GLOBAL memory stores** — compute shaders that write memory through a raw address used to abort with `writable FLAT/GLOBAL addresses require GPU ownership tracking`. They now write through BDA and record the written pages so the caches stay correct (compute only; other stages still refuse).
