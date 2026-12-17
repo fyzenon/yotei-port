@@ -1,0 +1,123 @@
+diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
+index 629109cb..3c070972 100644
+--- a/src/graphics/presentation/window/window.cpp
++++ b/src/graphics/presentation/window/window.cpp
+@@ -135,6 +135,7 @@ struct EventController {
+ namespace {
+ 
+ std::unique_ptr<WindowContext> g_window;
++WindowInput g_input = nullptr;
+ 
+ } // namespace
+ 
+@@ -211,7 +212,7 @@ static void GameEventKeyboard(const EventKeyboard& key) {
+ 	if (fullscreen_key_event && key.up) {
+ 		fullscreen_key = SDLK_UNKNOWN;
+ 	}
+-	if ((key.down || key.up) && !key.repeat && !fullscreen_key_event) {
++	if (g_input == nullptr && (key.down || key.up) && !key.repeat && !fullscreen_key_event) {
+ 		HostInputKey(key.key_code, key.down);
+ 	}
+ }
+@@ -304,6 +305,8 @@ static void GameEventController([[maybe_unused]] const EventController& f) {
+ 			return;
+ 		}
+ 		int id = SDL_GetJoystickID(SDL_GetGamepadJoystick(pad));
++		LOGF("Controller connected: %d \"%s\" (%04x:%04x)\n", id, SDL_GetGamepadName(pad),
++		     SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
+ 		Controller::Connect(id);
+ 	}
+ 
+@@ -507,6 +510,55 @@ void WindowContext::ProcessDisplayEvent(const SDL_DisplayEvent& display) {
+ 	}
+ }
+ 
++void WindowSetInput(WindowInput input) {
++	g_input = input;
++}
++
++// Keep SDL3 window ownership here. Leave gamepads and presentation shortcuts to Kyty.
++static bool ForwardWindowInput(SDL_Window* window, const SDL_Event& event) {
++	if (g_input == nullptr || SDL_GetWindowFromEvent(&event) != window) {
++		return false;
++	}
++	int capture = -1;
++	switch (event.type) {
++		case SDL_EVENT_WINDOW_FOCUS_LOST:
++		case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
++			g_input(0, 0, 0);
++			SDL_SetWindowRelativeMouseMode(window, false);
++			return false;
++		case SDL_EVENT_KEY_DOWN:
++		case SDL_EVENT_KEY_UP:
++			// Let Kyty handle Alt+Enter. Always forward releases, even if Alt changed.
++			if (event.key.down && (event.key.mod & SDL_KMOD_ALT) != 0 &&
++			    (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
++				return false;
++			}
++			if (!event.key.repeat) {
++				capture = g_input(1, event.key.scancode, event.key.down);
++			}
++			break;
++		case SDL_EVENT_MOUSE_BUTTON_DOWN:
++		case SDL_EVENT_MOUSE_BUTTON_UP:
++			capture = g_input(2, event.button.button, event.button.down);
++			break;
++		case SDL_EVENT_MOUSE_MOTION:
++			g_input(3, static_cast<int>(event.motion.xrel), static_cast<int>(event.motion.yrel));
++			break;
++		case SDL_EVENT_MOUSE_WHEEL: {
++			const float y = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y;
++			g_input(4, (y > 0) - (y < 0), 0);
++			break;
++		}
++		default: return false;
++	}
++	if (capture >= 0 && !SDL_SetWindowRelativeMouseMode(window, capture != 0)) {
++		LOGF("Relative mouse mode failed: %s\n", SDL_GetError());
++		g_input(0, 0, 0);
++	}
++	// GameEventKeyboard still owns presentation hotkeys, with pad mapping disabled.
++	return event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_KEY_UP;
++}
++
+ void WindowContext::ProcessEvent(double time_s) {
+ 	auto& game  = loop;
+ 	auto* event = &game.event;
+@@ -514,11 +566,13 @@ void WindowContext::ProcessEvent(double time_s) {
+ 		const bool pressed = event->type == SDL_EVENT_KEY_DOWN && event->key.repeat == 0;
+ 		switch (event->key.key) {
+ 			case SDLK_F7:
++				if (g_input != nullptr) break;
+ 				if (pressed) {
+ 					HostInputToggleMouseToJoystick();
+ 				}
+ 				return;
+ 			case SDLK_F8:
++				if (g_input != nullptr) break;
+ 				if (pressed) {
+ 					Controller::CycleKeyboardPlayer();
+ 				}
+@@ -543,6 +597,13 @@ void WindowContext::ProcessEvent(double time_s) {
+ 		}
+ 	}
+ 	if (ProcessSystemOverlayInput(*event)) {
++		// The overlay may have opened between a press and its release.
++		if (event->type == SDL_EVENT_KEY_UP || event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
++			ForwardWindowInput(window, *event);
++		}
++		return;
++	}
++	if (ForwardWindowInput(window, *event)) {
+ 		return;
+ 	}
+ 	if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST) {
+@@ -842,6 +903,8 @@ static void WindowCreate(WindowContext& context) {
+ 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+ 	}
+ #endif
++	// The controller keeps working when another window (overlay, launcher, chat) has focus, as on a console.
++	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+ 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+ 		EXIT("%s\n", SDL_GetError());
+ 	}

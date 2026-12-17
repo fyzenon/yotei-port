@@ -1,0 +1,137 @@
+--- a/core/libs/prx/libAstroHybridHost/CMakeLists.txt
++++ b/core/libs/prx/libAstroHybridHost/CMakeLists.txt
+@@ -1,6 +1,8 @@
+ add_library(libAstroHybridHost SHARED EXCLUDE_FROM_ALL
+     ${CMAKE_CURRENT_SOURCE_DIR}/Export.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/../libSceVideoOut/src/InputMapping.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/../libSceVideoOut/src/KeyboardMouse.cpp
+ )
+-target_include_directories(libAstroHybridHost PRIVATE ${LIBS_INCLUDE_DIR})
+-target_link_libraries(libAstroHybridHost PRIVATE libScePad)
++target_include_directories(libAstroHybridHost PRIVATE ${LIBS_INCLUDE_DIR} ${ANYPS5_SDL2_INCLUDE_DIR})
++target_link_libraries(libAstroHybridHost PRIVATE libScePad SDL2-static)
+ configure_windows_unwind(libAstroHybridHost)
+--- a/core/libs/prx/libAstroHybridHost/Export.cpp
++++ b/core/libs/prx/libAstroHybridHost/Export.cpp
+@@ -2,6 +2,8 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
++#include "prx/libScePad/include/KeyboardMouse.hpp"
+ #include <iterator>
+ #include <mutex>
+ #include <vector>
+@@ -15,7 +17,7 @@
+ 
+ namespace {
+ 
+-constexpr std::uint32_t KytyGpuAbiVersion = (1u << 16u) | 4u;
++constexpr std::uint32_t KytyGpuAbiVersion = (1u << 16u) | 5u;
+ 
+ struct PadTouch {
+     std::uint16_t x;
+@@ -73,9 +75,10 @@
+     void (*publishPad)(void* user, int port, const PadState* state);
+     void (*requestExit)(void* user, int code);
+     int (*fetchPadOutput)(void* user, int port, std::uint32_t* seen, PadOutput* out);
+-};
+-
+-static_assert(sizeof(HostCallbacks) == 96);
++    int (*windowInput)(int kind, int a, int b);
++};
++
++static_assert(sizeof(HostCallbacks) == 104);
+ 
+ struct Registration {
+     KernelEqueue eq;
+@@ -171,6 +174,63 @@
+     return 0;
+ }
+ 
++// Window events and the 4 ms controller relay arrive on different threads.
++// Publish edges immediately so PadState can latch a tap between relay samples.
++std::mutex inputMutex;
++PadInputState controller;
++
++Pad::KeyboardMouse& KeyboardMouse() {
++    // Configuration errors must not unwind through the C callback into Kyty.
++    static Pad::KeyboardMouse input([]() -> Pad::InputConfiguration {
++        try {
++            return Pad::LoadInputMapping();
++        } catch (const std::exception& error) {
++            Log(nullptr, 1, error.what());
++            return {{Pad::InputMapping.begin(), Pad::InputMapping.end()}, {}};
++        }
++    }());
++    return input;
++}
++
++int WindowInput(int kind, int a, int b) {
++    static const bool ignoreInput = std::getenv("APS5_NO_PAD_INPUT") != nullptr;
++    if (ignoreInput) return -1;
++    SDL_Event event{};
++    switch (kind) {
++        case 0:
++            event.type = SDL_WINDOWEVENT;
++            event.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
++            break;
++        case 1:
++            if (a <= SDL_SCANCODE_UNKNOWN || a >= SDL_NUM_SCANCODES) return -1;
++            event.type = b ? SDL_KEYDOWN : SDL_KEYUP;
++            event.key.keysym.scancode = static_cast<SDL_Scancode>(a);
++            break;
++        case 2:
++            event.type = b ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
++            event.button.button = static_cast<Uint8>(a);
++            break;
++        case 3:
++            event.type = SDL_MOUSEMOTION;
++            event.motion.xrel = a;
++            event.motion.yrel = b;
++            break;
++        case 4:
++            event.type = SDL_MOUSEWHEEL;
++            event.wheel.y = a;
++            break;
++        default: return -1;
++    }
++    std::lock_guard lock(inputMutex);
++    auto& input = KeyboardMouse();
++    const auto request = input.HandleEvent(event, Pad::KeyboardMouse::Clock::now());
++    if (request.releaseMouse || request.toggleMouse) {
++        input.SetMouseMode(!request.releaseMouse && !input.MouseMode());
++    }
++    if (event.type != SDL_MOUSEMOTION) PadPublishInput_nid_postfix(input.Compose(controller));
++    return request.releaseMouse || request.toggleMouse ? int(input.MouseMode()) : -1;
++}
++
+ void PublishPad(void*, int port, const PadState* state) {
+     if (state == nullptr) return;
+     PadInputState input{};
+@@ -184,7 +244,15 @@
+         input.touch[i].y = state->touch[i].y;
+         input.touch[i].id = state->touch[i].id;
+     }
+-    PadPublishInputForPort_nid_postfix(port, input);
++    if (port != 0) {
++        PadPublishInputForPort_nid_postfix(port, input);
++        return;
++    }
++    std::lock_guard lock(inputMutex);
++    controller = input;
++    auto& keyboard = KeyboardMouse();
++    keyboard.Advance(Pad::KeyboardMouse::Clock::now());
++    PadPublishInput_nid_postfix(keyboard.Compose(controller));
+ }
+ 
+ void RequestExit(void*, int code) {
+@@ -210,7 +278,7 @@
+     return 1;
+ }
+ 
+-const HostCallbacks g_callbacks{sizeof(HostCallbacks), KytyGpuAbiVersion, nullptr, Log, AddGpuEvent, DeleteGpuEvent, DeliverEvent, nullptr, nullptr, DonateGuestRange, PublishPad, RequestExit, FetchPadOutput};
++const HostCallbacks g_callbacks{sizeof(HostCallbacks), KytyGpuAbiVersion, nullptr, Log, AddGpuEvent, DeleteGpuEvent, DeliverEvent, nullptr, nullptr, DonateGuestRange, PublishPad, RequestExit, FetchPadOutput, WindowInput};
+ 
+ float g_reportedToneMapPeak = 0.0f;
+ 

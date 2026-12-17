@@ -1,0 +1,102 @@
+diff --git a/src/graphics/shader/recompiler/backend/spirv/SpirvEmitter.cpp b/src/graphics/shader/recompiler/backend/spirv/SpirvEmitter.cpp
+index 75a6cb82..bf47c9a2 100644
+--- a/src/graphics/shader/recompiler/backend/spirv/SpirvEmitter.cpp
++++ b/src/graphics/shader/recompiler/backend/spirv/SpirvEmitter.cpp
+@@ -341,7 +341,11 @@ Emitter::SpirvRequirements Emitter::AnalyzeProgramRequirements(const IR::Program
+ 					}
+ 					requirements.function_scratch = true;
+ 				} else if (address_access == IR::AddressAccess::Write) {
+-					Fail(program, "writable FLAT/GLOBAL addresses require GPU ownership tracking");
++					// KYTY_BDA_WRITES: StoreAddress writes through BDA and records the GPU-written pages;
++					// only renderCompute settles them, so other stages still fail.
++					if (!program.info.bda_writes) {
++						Fail(program, "writable FLAT/GLOBAL addresses require GPU ownership tracking");
++					}
+ 				} else {
+ 					// Descriptor stores can alias coherent physical-address loads.
+ 					requirements.coherent_buffers |= memory.coherent;
+diff --git a/src/graphics/shader/recompiler/backend/spirv/spirvEmitterMemory.cpp b/src/graphics/shader/recompiler/backend/spirv/spirvEmitterMemory.cpp
+index e4c31546..29c860ed 100644
+--- a/src/graphics/shader/recompiler/backend/spirv/spirvEmitterMemory.cpp
++++ b/src/graphics/shader/recompiler/backend/spirv/spirvEmitterMemory.cpp
+@@ -1397,6 +1397,55 @@ void StoreIndirectBuffer(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t c
+ 	});
+ }
+ 
++// KYTY_BDA_WRITES: a FLAT/GLOBAL_STORE_BYTE/SHORT/DWORD (StoreAddressU8/U16/U32) through its guest
++// address, like StoreIndirectBuffer: the page is recorded as GPU-written, a byte or short replaces its
++// bits of the containing DWORD atomically, and a store to an unmapped page goes to the store log.
++void StoreAddress(ValueEmitContext& ctx, const IR::Inst& inst, const IR::MemoryInfo& mem,
++                  uint32_t bits) {
++	auto& state = ctx.state;
++	EmitIfCondition(state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
++		const auto value   = ctx.Arg(inst, inst.NumArgs() - 2);
++		const auto guest   = GuestAddress(ctx, inst, mem);
++		const auto aligned = Binary(state, spv::OpBitwiseAnd, TypeU64(state), guest,
++		                            ConstantDeviceAddress(state, ~uint64_t {3}));
++		uint32_t   mask    = 0;
++		uint32_t   shifted = 0;
++		if (bits != 32u) {
++			const auto mask_bits = ConstantU32(state, bits == 8u ? 0xffu : 0xffffu);
++			const auto shift =
++			    Binary(state, spv::OpShiftLeftLogical, TypeU32(state),
++			           Binary(state, spv::OpBitwiseAnd, TypeU32(state),
++			                  Unary(state, spv::OpUConvert, TypeU32(state), guest), ConstantU32(state, 3)),
++			           ConstantU32(state, 3));
++			mask    = Binary(state, spv::OpShiftLeftLogical, TypeU32(state), mask_bits, shift);
++			shifted = Binary(state, spv::OpShiftLeftLogical, TypeU32(state),
++			                 Binary(state, spv::OpBitwiseAnd, TypeU32(state), value, mask_bits), shift);
++		}
++		const BdaStoreLogValue log {bits == 32u ? value : shifted,
++		                            bits == 32u ? ConstantU32(state, ~0u) : mask};
++		(void)WriteBdaIfMapped(
++		    ctx, aligned, ConstantBool(state, true), TypeU32(state), ConstantU32(state, 0),
++		    [&](uint32_t host) {
++			    const auto pointer = state.builder.AllocateId();
++			    state.builder.AddFunction(spv::OpConvertUToPtr, TypePhysicalU32Pointer(state), pointer,
++			                              host);
++			    if (bits == 32u) {
++				    state.builder.AddFunction(spv::OpStore, pointer, value, spv::MemoryAccessAlignedMask,
++				                              static_cast<uint32_t>(sizeof(uint32_t)));
++			    } else {
++				    (void)AtomicUpdate(state, pointer, IR::ResourceKind::IndirectBuffer, [&](uint32_t old) {
++					    return Binary(state, spv::OpBitwiseOr, TypeU32(state),
++					                  Binary(state, spv::OpBitwiseAnd, TypeU32(state), old,
++					                         Unary(state, spv::OpNot, TypeU32(state), mask)),
++					                  shifted);
++				    });
++			    }
++			    return ConstantU32(state, 0);
++		    },
++		    GetCodegenOptions().bda_store_log ? &log : nullptr);
++	});
++}
++
+ // KYTY_BDA_WRITES: a BUFFER_ATOMIC_* through a V# the shader computed. The whole payload is
+ // range-checked at once (ISA 8.1.5 note 3); the address ignores the LSBs below the payload size, as
+ // the bound-buffer atomics index DWORDs (or DWORD pairs). `operation(pointer)` gets a
+@@ -2050,7 +2099,10 @@ void EmitStoreMemory(ValueEmitContext& ctx, const IR::Inst& inst) {
+ 	const auto  buffer_components = IR::BufferComponentCount(op);
+ 	const auto  shared_components = IR::SharedComponentCount(op);
+ 	const auto  type              = inst.Arg(inst.NumArgs() - 2).GetType();
+-	if (buffer_components != 0u && mem.kind == IR::ResourceKind::IndirectBuffer)
++	const auto  address_info      = IR::AddressOpcodeInfoOf(op);
++	if (address_info.access == IR::AddressAccess::Write && mem.kind != IR::ResourceKind::Scratch)
++		StoreAddress(ctx, inst, mem, address_info.data_bits);
++	else if (buffer_components != 0u && mem.kind == IR::ResourceKind::IndirectBuffer)
+ 		StoreIndirectBuffer(ctx, inst, buffer_components,
+ 		                    type == IR::Type::U8 ? 8u : type == IR::Type::U16 ? 16u : 32u);
+ 	else if (buffer_components > 1u)
+diff --git a/src/graphics/shader/recompiler/ir/passes/ResourceTracking.cpp b/src/graphics/shader/recompiler/ir/passes/ResourceTracking.cpp
+index 0e82b745..76f9cce0 100644
+--- a/src/graphics/shader/recompiler/ir/passes/ResourceTracking.cpp
++++ b/src/graphics/shader/recompiler/ir/passes/ResourceTracking.cpp
+@@ -1317,6 +1317,8 @@ private:
+ 			ValidateAddressHandle(inst.Arg(0), flags.pc);
+ 			if (address_info.access == AddressAccess::Write) {
+ 				m_program.has_address_writes = true;
++				// FLAT/GLOBAL stores go through BDA (StoreAddress); only compute dispatches are settled.
++				m_info.bda_writes = m_bda_writes && m_program.stage == ShaderType::Compute;
+ 			}
+ 			m_info.uses_dma = true;
+ 			return;

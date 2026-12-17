@@ -1,0 +1,173 @@
+diff --git a/core/libs/prx/libc/src/specifics/windows/CrashReport.cpp b/core/libs/prx/libc/src/specifics/windows/CrashReport.cpp
+--- a/core/libs/prx/libc/src/specifics/windows/CrashReport.cpp
++++ b/core/libs/prx/libc/src/specifics/windows/CrashReport.cpp
+@@ -84,6 +84,109 @@
+     }
+ }
+ 
++// APS5_WATCH_ADDR is an ELF VA. Only watch writable image data. Protection
++// is process-wide: another thread can slip through during the single step.
++namespace DwordWatch {
++constexpr DWORD Trap = 0x100;
++constexpr unsigned Limit = 64;
++std::uintptr_t base, end, address;
++DWORD writable, readonly;
++std::atomic<unsigned> hits{0};
++
++struct Step {
++    bool pending, hadTrap, direct;
++    std::uint32_t before;
++    std::uintptr_t rip, rbp, rsp;
++};
++thread_local Step step{};
++
++bool Protect(DWORD mode) {
++    DWORD old;
++    return VirtualProtect(reinterpret_cast<void*>(address), 4, mode, &old) != 0;
++}
++
++void Install(const char* text) {
++    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) text += 2;
++    const auto digits = std::strspn(text, "0123456789abcdefABCDEF");
++    if (!digits || digits > 16 || text[digits]) return;
++    const auto va = std::strtoull(text, nullptr, 16);
++    const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
++    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
++    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
++    base = image + 0x10000;
++    end = image + nt->OptionalHeader.SizeOfImage;
++    if (end < base + 4 || va > end - base - 4 || (va & 3)) return;
++    MEMORY_BASIC_INFORMATION m{};
++    if (!VirtualQuery(reinterpret_cast<void*>(base + va), &m, sizeof(m)) || m.State != MEM_COMMIT) return;
++    writable = m.Protect;
++    if (writable == PAGE_READWRITE || writable == PAGE_WRITECOPY) readonly = PAGE_READONLY;
++    else if (writable == PAGE_EXECUTE_READWRITE || writable == PAGE_EXECUTE_WRITECOPY) readonly = PAGE_EXECUTE_READ;
++    else return;
++    address = base + va;
++    if (!Protect(readonly)) address = 0;
++}
++
++void Log(const Step& s, std::uint32_t after) {
++    char chain[96]{};
++    std::size_t used = 0;
++    auto frame = s.rbp;
++    for (int i = 0; i < 4 && frame >= s.rsp && !(frame & 7) && frame - s.rsp < 0x100000; ++i) {
++        std::uintptr_t pair[2];
++        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(frame), pair, sizeof(pair), nullptr)) break;
++        if (pair[1] < base || pair[1] >= end || !IsExecutable(pair[1])) break;
++        used += std::snprintf(chain + used, sizeof(chain) - used, "%s0x%llx", i ? "," : "", pair[1] - base);
++        if (pair[0] <= frame) break;
++        frame = pair[0];
++    }
++    const bool guest = s.rip >= base && s.rip < end;
++    Report("[watch] tid=%lu addr_elf=0x%llx rip_%s=0x%llx before=0x%08x after=0x%08x ret_elf=%s\n",
++           GetCurrentThreadId(), address - base, guest ? "elf" : "host", guest ? s.rip - base : s.rip,
++           s.before, after, used ? chain : "-");
++}
++
++// REX.W MOV r/m64,r64 or r/m64,imm32 can cover the dword even when
++// nothing changes. Other wider stores are detected by comparing values.
++bool Overlaps(std::uintptr_t fault, std::uintptr_t rip) {
++    if (fault >= address) return fault < address + 4;
++    if (address - fault >= 8) return false;
++    unsigned char op[2];
++    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(rip), op, sizeof(op), nullptr) &&
++           (op[0] & 0xf8) == 0x48 && (op[1] == 0x89 || op[1] == 0xc7);
++}
++
++bool Handle(EXCEPTION_POINTERS* info) {
++    if (!address) return false;
++    const auto& e = *info->ExceptionRecord;
++    auto& c = *info->ContextRecord;
++    auto* word = reinterpret_cast<const volatile std::uint32_t*>(address);
++    if (e.ExceptionCode == EXCEPTION_SINGLE_STEP && step.pending) {
++        const auto s = step;
++        step.pending = false;
++        if (!s.hadTrap) c.EFlags &= ~Trap;
++        const auto after = *word;
++        const bool log = (s.direct || after != s.before) && hits.fetch_add(1) < Limit;
++        if (hits.load() < Limit && !Protect(readonly)) hits.store(Limit);
++        // Another stepping thread may have consumed the last slot.
++        if (hits.load() >= Limit) Protect(writable);
++        if (log) Log(s, after);
++        return !s.hadTrap && !(c.Dr6 & 15);
++    }
++    if (e.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || e.NumberParameters < 2 ||
++        e.ExceptionInformation[0] != 1) return false;
++    const auto fault = e.ExceptionInformation[1];
++    if ((fault >> 12) != (address >> 12)) return false;
++    if (hits.load() >= Limit) return false;
++    step = {true, (c.EFlags & Trap) != 0, Overlaps(fault, c.Rip),
++            *word, c.Rip, c.Rbp, c.Rsp};
++    if (!Protect(writable)) {
++        step.pending = false;
++        return false;
++    }
++    c.EFlags |= Trap;
++    return true;
++}
++} // namespace DwordWatch
++
+ // Debug aid: APS5_WATCH_WRITE=<guest ELF vaddr> reports every write to that 8-byte location by
+ // making its page read-only and single-stepping each trapped write.
+ std::uintptr_t g_watchAddress = 0;
+@@ -151,25 +254,7 @@
+ }
+ 
+ void InstallWatch() {
+-    // APS5_WATCH_ADDR=<absolute hex address> watches guest data that is mapped later: the page is
+-    // protected once it has been committed.
+-    if (const char* absolute = std::getenv("APS5_WATCH_ADDR")) {
+-        g_watchAddress = std::strtoull(absolute, nullptr, 16);
+-        const auto page = g_watchAddress & ~static_cast<std::uintptr_t>(0xfff);
+-        CreateThread(nullptr, 0, [](void* parameter) -> DWORD {
+-            const auto page = reinterpret_cast<std::uintptr_t>(parameter);
+-            for (;;) {
+-                MEMORY_BASIC_INFORMATION memory{};
+-                if (VirtualQuery(reinterpret_cast<const void*>(page), &memory, sizeof(memory)) == sizeof(memory) && memory.State == MEM_COMMIT) break;
+-                Sleep(1);
+-            }
+-            g_watchPage = page;
+-            ProtectWatchPage(PAGE_READONLY);
+-            Report("[watch] watching 0x%llx (page 0x%llx)\n", static_cast<unsigned long long>(g_watchAddress), static_cast<unsigned long long>(page));
+-            return 0;
+-        }, reinterpret_cast<void*>(page), 0, nullptr);
+-        return;
+-    }
++    if (const char* va = std::getenv("APS5_WATCH_ADDR")) return DwordWatch::Install(va);
+     const char* value = std::getenv("APS5_WATCH_WRITE");
+     if (!value) return;
+     const auto elfAddress = std::strtoull(value, nullptr, 0);
+@@ -352,6 +437,7 @@
+ 
+ LONG WINAPI ReportCrash(EXCEPTION_POINTERS* info) {
+     static std::atomic<bool> reported{false};
++    if (DwordWatch::Handle(info)) return EXCEPTION_CONTINUE_EXECUTION;
+     const auto* fault = info->ExceptionRecord;
+     if (fault->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && fault->NumberParameters >= 2 && fault->ExceptionInformation[0] == 1 && GuestArena::GuestArenaHandleWrite_nid_postfix(fault->ExceptionInformation[1])) return EXCEPTION_CONTINUE_EXECUTION;
+     if (fault->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && fault->NumberParameters >= 2 && fault->ExceptionInformation[0] == 0 && GuestArena::GuestArenaHandleRead_nid_postfix(fault->ExceptionInformation[1])) return EXCEPTION_CONTINUE_EXECUTION;
+@@ -674,10 +760,10 @@
+ const bool g_crashReportInstalled = [] {
+     g_sse4aEmulation = !IsEnvironmentSet("APS5_NO_SSE4A_EMULATION");
+     g_sse4aTrace = IsEnvironmentSet("APS5_TRACE_SSE4A");
+-    AddVectoredExceptionHandler(1, ReportCrash);
++    const auto handler = AddVectoredExceptionHandler(1, ReportCrash);
+     std::signal(SIGABRT, AbortSignalHandler);
+     _set_invalid_parameter_handler(InvalidParameterHandler);
+-    InstallWatch();
++    if (handler) InstallWatch();
+     if (const char* hang = std::getenv("APS5_HANG_DUMP_SECS")) {
+         unsigned long long seconds = 0;
+         if (hang[0] >= '0' && hang[0] <= '9') {
+diff --git a/docs/dev/ENVIRONMENT.md b/docs/dev/ENVIRONMENT.md
+--- a/docs/dev/ENVIRONMENT.md
++++ b/docs/dev/ENVIRONMENT.md
+@@ -598,7 +598,7 @@
+ | `APS5_TRACE_EXIT` | presence | `core/libs/prx/libc/src/Process.cpp` |  | prints a backtrace of the caller of exit, _Exit and the process-exit path |
+ | `APS5_TRACE_SSE4A` | presence | `core/libs/prx/libc/src/specifics/windows/CrashReport.cpp` |  | prints each emulated SSE4a instruction once per rip |
+ | `APS5_VERIFY_DIRECT_COLLECT` | presence | `core/libs/prx/libc/include/WindowsMappings.hpp` |  | queries the regions of each private-memory collect read from the allocation map and throws when that collect succeeded over memory that is no longer committed private |
+-| `APS5_WATCH_ADDR` | integer | `core/libs/prx/libc/src/specifics/windows/CrashReport.cpp` |  | absolute hex address whose writes are reported after its page is committed |
++| `APS5_WATCH_ADDR` | integer | `core/libs/prx/libc/src/specifics/windows/CrashReport.cpp` |  | aligned ELF VA in hex (optional 0x) of a writable image dword. Windows logs up to 64 writes to stderr. Page-wide single-stepping can miss concurrent writes |
+ | `APS5_WATCH_WRITE` | integer | `core/libs/prx/libc/src/specifics/windows/CrashReport.cpp` |  | guest ELF vaddr whose 8-byte writes are reported by single-stepping the protected page |
+ 
+ ### libkernel

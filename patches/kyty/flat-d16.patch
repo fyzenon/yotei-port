@@ -1,0 +1,169 @@
+--- a/src/graphics/shader/recompiler/frontend/decode/MemoryOps.cpp
++++ b/src/graphics/shader/recompiler/frontend/decode/MemoryOps.cpp
+@@ -112,7 +112,12 @@
+     {0x18u, Opcode::FLAT_STORE_BYTE, 1, 8},     {0x1au, Opcode::FLAT_STORE_SHORT, 1, 16},
+     {0x1cu, Opcode::FLAT_STORE_DWORD, 1, 32},   {0x1du, Opcode::FLAT_STORE_DWORDX2, 2, 32},
+     {0x1eu, Opcode::FLAT_STORE_DWORDX4, 4, 32}, {0x1fu, Opcode::FLAT_STORE_DWORDX3, 3, 32},
++    {0x20u, Opcode::FLAT_LOAD_UBYTE_D16, 1, 8},
++    {0x21u, Opcode::FLAT_LOAD_UBYTE_D16_HI, 1, 8},
++    {0x22u, Opcode::FLAT_LOAD_SBYTE_D16, 1, 8, true},
++    {0x23u, Opcode::FLAT_LOAD_SBYTE_D16_HI, 1, 8, true},
+     {0x24u, Opcode::FLAT_LOAD_SHORT_D16, 1, 16},
++    {0x25u, Opcode::FLAT_LOAD_SHORT_D16_HI, 1, 16},
+ };
+ 
+ constexpr MemoryOpcodeInfo DS_OPCODE_LIST[] = {
+@@ -442,9 +447,9 @@
+ 	}
+ 
+ 	DecodeVectorGpr(IsFlatStoreOpcode(inst.opcode) ? data : vdst, inst.dst);
+-	if (inst.opcode == Opcode::FLAT_LOAD_SHORT_D16) {
+-		// D16 loads reuse partial destinations to preserve the untouched high half.
+-		inst.dst.sdwa_sel = 4u;
++	if (opcode >= 0x20u && opcode <= 0x25u) {
++		// RDNA2 D16 pairs select WORD_0 or WORD_1 and preserve the other half.
++		inst.dst.sdwa_sel = 4u + (opcode & 1u);
+ 	}
+ 	DecodeVectorGpr(addr, inst.src0);
+ 	inst.src_count = 1;
+--- a/src/graphics/shader/recompiler/frontend/decode/ShaderDecoder.cpp
++++ b/src/graphics/shader/recompiler/frontend/decode/ShaderDecoder.cpp
+@@ -748,7 +748,12 @@
+ 		case Opcode::FLAT_LOAD_SBYTE:
+ 		case Opcode::FLAT_LOAD_USHORT:
+ 		case Opcode::FLAT_LOAD_SSHORT:
++		case Opcode::FLAT_LOAD_UBYTE_D16:
++		case Opcode::FLAT_LOAD_UBYTE_D16_HI:
++		case Opcode::FLAT_LOAD_SBYTE_D16:
++		case Opcode::FLAT_LOAD_SBYTE_D16_HI:
+ 		case Opcode::FLAT_LOAD_SHORT_D16:
++		case Opcode::FLAT_LOAD_SHORT_D16_HI:
+ 		case Opcode::FLAT_LOAD_DWORD:
+ 		case Opcode::FLAT_LOAD_DWORDX2:
+ 		case Opcode::FLAT_LOAD_DWORDX3:
+--- a/src/graphics/shader/recompiler/frontend/decode/ShaderDecoder.h
++++ b/src/graphics/shader/recompiler/frontend/decode/ShaderDecoder.h
+@@ -632,7 +632,12 @@
+ 	FLAT_LOAD_SBYTE,
+ 	FLAT_LOAD_USHORT,
+ 	FLAT_LOAD_SSHORT,
++	FLAT_LOAD_UBYTE_D16,
++	FLAT_LOAD_UBYTE_D16_HI,
++	FLAT_LOAD_SBYTE_D16,
++	FLAT_LOAD_SBYTE_D16_HI,
+ 	FLAT_LOAD_SHORT_D16,
++	FLAT_LOAD_SHORT_D16_HI,
+ 	FLAT_LOAD_DWORD,
+ 	FLAT_LOAD_DWORDX2,
+ 	FLAT_LOAD_DWORDX3,
+--- a/src/graphics/shader/recompiler/frontend/translate/Memory.cpp
++++ b/src/graphics/shader/recompiler/frontend/translate/Memory.cpp
+@@ -1276,7 +1276,12 @@
+ 		case Decoder::Opcode::FLAT_LOAD_SBYTE:
+ 		case Decoder::Opcode::FLAT_LOAD_USHORT:
+ 		case Decoder::Opcode::FLAT_LOAD_SSHORT:
++		case Decoder::Opcode::FLAT_LOAD_UBYTE_D16:
++		case Decoder::Opcode::FLAT_LOAD_UBYTE_D16_HI:
++		case Decoder::Opcode::FLAT_LOAD_SBYTE_D16:
++		case Decoder::Opcode::FLAT_LOAD_SBYTE_D16_HI:
+ 		case Decoder::Opcode::FLAT_LOAD_SHORT_D16:
++		case Decoder::Opcode::FLAT_LOAD_SHORT_D16_HI:
+ 		case Decoder::Opcode::FLAT_LOAD_DWORD:
+ 		case Decoder::Opcode::FLAT_LOAD_DWORDX2:
+ 		case Decoder::Opcode::FLAT_LOAD_DWORDX3:
+--- a/tests/shaderCfgTests.cpp
++++ b/tests/shaderCfgTests.cpp
+@@ -15742,6 +15742,27 @@
+   Check(perm_inst.opcode == O::V_PERM_B32 && perm_inst.src_count == 3u,
+         "V_PERM_B32 did not decode as a three-source VOP3 operation");
+ 
++  // boot42, PC 0xf70: global_load_short_d16_hi v16, v18, s[0:1] offset:196.
++  const uint32_t boot42[] = {0xdc9480c4u, 0x10000012u};
++  const auto hi = decode(boot42);
++  Check(hi.opcode != O::UNSUPPORTED && hi.memory_segment == 2 &&
++            hi.offset == 196 && hi.dst.reg == 16 && hi.src0.reg == 18 &&
++            hi.src1.reg == 0 && hi.dst.sdwa_sel == 5,
++        "GLOBAL_LOAD_SHORT_D16_HI boot42 encoding");
++  for (uint32_t seg = 0; seg <= 2; ++seg) {
++    for (uint32_t op = 0x20; op <= 0x25; ++op) {
++      const uint32_t code[] = {EncodeFlat0(op, seg, 4),
++                               EncodeFlat1(10, 0x7d, 0, 1)};
++      const auto inst = decode(code);
++      Check(inst.opcode != O::UNSUPPORTED && inst.memory_segment == seg &&
++                inst.data_bits == (op >= 0x24 ? 16u : 8u) &&
++                inst.data_signed == (op == 0x22 || op == 0x23) &&
++                inst.dst.sdwa_sel == 4u + (op & 1u) &&
++                inst.dst.sdwa_dst_unused == 2u,
++            "FLAT D16 width, extension or destination half");
++    }
++  }
++
+   // GLC/SLC/DLC on FLAT/GLOBAL accesses are cache hints.
+   const uint32_t global_glc[] = {EncodeFlat0(0x0c, 2) | (1u << 12u) | (1u << 16u) |
+                                      (1u << 17u),
+--- a/tests/ShaderRecompilerComputeTests.cpp
++++ b/tests/ShaderRecompilerComputeTests.cpp
+@@ -33249,7 +33249,12 @@
+   case Opcode::FLAT_LOAD_SBYTE:
+   case Opcode::FLAT_LOAD_USHORT:
+   case Opcode::FLAT_LOAD_SSHORT:
++  case Opcode::FLAT_LOAD_UBYTE_D16:
++  case Opcode::FLAT_LOAD_UBYTE_D16_HI:
++  case Opcode::FLAT_LOAD_SBYTE_D16:
++  case Opcode::FLAT_LOAD_SBYTE_D16_HI:
+   case Opcode::FLAT_LOAD_SHORT_D16:
++  case Opcode::FLAT_LOAD_SHORT_D16_HI:
+   case Opcode::FLAT_LOAD_DWORD:
+   case Opcode::FLAT_LOAD_DWORDX2:
+   case Opcode::FLAT_LOAD_DWORDX3:
+@@ -45682,6 +45687,34 @@
+                   O::V_ADD_NC_U32, O::FLAT_LOAD_SHORT_D16,
+                   O::BUFFER_STORE_DWORD, O::S_ENDPGM};
+   test.decoded_counts = {{"FLAT_LOAD_SHORT_D16", 2}};
++  return test;
++}
++
++TestCase GlobalLoadD16Halves() {
++  using O = ShaderOpcode;
++  constexpr uint64_t GuestBase = 0x0000000110000000ull;
++  constexpr uint64_t ScalarBase = GuestBase - 196u;
++  std::vector<u32> code;
++  AppendSMovLiteral(&code, 0, static_cast<u32>(ScalarBase));
++  AppendSMovLiteral(&code, 1, static_cast<u32>(ScalarBase >> 32u));
++  AppendVMovU32(&code, 18, 0);
++  for (u32 op = 0x20; op <= 0x25; ++op) {
++    AppendVMovLiteral(&code, 16, 0x12345678u);
++    // The last pair reproduces boot42 at PC 0xf70 (dc9480c4 10000012).
++    code.push_back(EncodeFlat0(op, 2, 196));
++    code.push_back(EncodeFlat1(16, 0, 0, 18));
++    AppendStoreVgpr(&code, 16, op - 0x20);
++  }
++  AppendEnd(&code);
++  TestCase test{"GlobalLoadD16Halves", code,
++                {0, 0, 0, 0, 0, 0, 0, 0, 0xab80u},
++                {0x12340080u, 0x00805678u, 0x1234ff80u, 0xff805678u,
++                 0x1234ab80u, 0xab805678u},
++                {O::S_MOV_B32, O::V_MOV_B32, O::FLAT_LOAD_UBYTE_D16,
++                 O::FLAT_LOAD_UBYTE_D16_HI, O::FLAT_LOAD_SBYTE_D16,
++                 O::FLAT_LOAD_SBYTE_D16_HI, O::FLAT_LOAD_SHORT_D16,
++                 O::FLAT_LOAD_SHORT_D16_HI, O::BUFFER_STORE_DWORD, O::S_ENDPGM}};
++  test.bda_mappings = {{GuestBase, 32}};
+   return test;
+ }
+ 
+@@ -51882,6 +51915,7 @@
+   AddCase(FlatSubdwordLoadsApplyByteOffset);
+   cases.push_back(GlobalLoadShortD16Captured(32));
+   cases.push_back(GlobalLoadShortD16Captured(64));
++  AddCase(GlobalLoadD16Halves);
+   AddCase(FlatLoadShortD16AddressSegments);
+   AddCase(FlatVirtualAddressRebasesGuestAllocation);
+   AddCase(GlobalSignedImmediateRebasesBeforeSaddr);
+@@ -58242,6 +58276,7 @@
+     RunCase(&vulkan, FlatLoadDlcCaptured(64));
+     RunCase(&vulkan, GlobalLoadShortD16Captured(32));
+     RunCase(&vulkan, GlobalLoadShortD16Captured(64));
++    RunCase(&vulkan, GlobalLoadD16Halves());
+     RunCase(&vulkan, FlatLoadShortD16AddressSegments());
+     RunCase(&vulkan, FlatSubdwordLoadsApplyByteOffset());
+     RunCase(&vulkan, FlatVirtualAddressRebasesGuestAllocation());
