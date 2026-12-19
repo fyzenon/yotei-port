@@ -1,0 +1,16 @@
+# made by scripts/yotei.py
+/upstream/
+/build/
+/run/
+/toolchain/
+__pycache__/
+# game files and binaries never go in this repository
+*.elf
+*.self
+*.bin
+*.prx
+*.sprx
+*.pkg
+*.xpps
+*.exe
+*.dll

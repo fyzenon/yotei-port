@@ -10,6 +10,14 @@ The PS5 and the PC share the same CPU architecture (x86-64), so the game binary 
 
 > **No game files are in this repository, and none ever will be.** You need your own PS5 and your own dump. This repo only contains our patches and notes.
 
+## 🙌 We need help
+
+The game boots, plays its intro and reaches the menus with the 3D world behind them. Getting into the game itself is what is left, and more hands will get us there faster.
+
+**The goal is a port that does not stutter, smoother than AstroHybrid.** The main rule is reverse engineering first: find out what the game really does, then fix it.
+
+**Start here → [CONTRIBUTING.md](CONTRIBUTING.md)** (how to build it and send a change) and the [open issues](https://github.com/rwwo8/yotei-port/issues) (what to work on). Everyone whose work is merged is credited in [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
 ## Status (2026-12-17)
 
 | Area | State |
@@ -34,14 +42,13 @@ Screenshots show the game running in our port; the game's art belongs to its own
 
 ## What we changed (see `patches/`)
 
-- **Kyty: FLAT/GLOBAL memory stores** — compute shaders that write memory through a raw address used to abort with `writable FLAT/GLOBAL addresses require GPU ownership tracking`. They now write through BDA and record the written pages so the caches stay correct (compute only; other stages still refuse).
-- **Kyty: D16 FLAT loads** — 16-bit FLAT/GLOBAL loads.
-- **Kyty: flip-pending fix** — the render thread no longer spins forever on `sceVideoOutIsFlipPending`.
-- **Kyty: controller in the background** — `SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS`, so the pad works when another window has focus.
-- **Kyty + AnyPS5: input bridge** — Kyty window keyboard/mouse reaches the game through AnyPS5's own bindings (ABI 1.5 optional callback).
-- **AnyPS5: boot write-watch** — a tool used to find the spinner gate.
+The patches apply in order on public commits: AnyPS5 `319621ba2e` and KytyPS5 `744705ee`. `scripts/yotei.py setup` does it for you. The first 4 AnyPS5 patches and the first 7 Kyty patches are the bridge from AstroHybrid, by its author. Ours follow:
 
-`patches/kyty/flat-store-and-d16-tree.patch` is a plain diff of our working tree; it overlaps `flat-d16.patch`.
+- **Kyty: missing AGC functions** the game imports, and direct-memory calls that now go to Kyty's memory.
+- **Kyty: shader structure** — `KYTY_CFG_CLONE_TAILS` copies small shared blocks. Without it one compute shader took about 6 seconds per dispatch.
+- **Kyty: FLAT/GLOBAL memory** — 16-bit (D16) loads, and compute shaders that write through a raw address. Those used to abort; now they write through BDA and record the written pages (compute only; other stages still refuse).
+- **Kyty: flip-pending fix** — the render thread no longer spins on `sceVideoOutIsFlipPending`.
+- **Kyty + AnyPS5: input bridge** — the window's keyboard and mouse reach the game through AnyPS5's own bindings (ABI 1.5).
 
 ## How it works
 

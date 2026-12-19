@@ -1,3 +1,17 @@
+From 0f95dd30e228ceff456e5c3fe2272113dfada21f Mon Sep 17 00:00:00 2001
+From: rwwo8 <rwwo8@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 17:10:43 +0300
+Subject: [PATCH 6/6] Yotei: bridge ABI 1.5, Kyty's window input goes through
+ AnyPS5's key bindings
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../prx/libAstroHybridHost/CMakeLists.txt     |  6 +-
+ core/libs/prx/libAstroHybridHost/Export.cpp   | 76 ++++++++++++++++++-
+ 2 files changed, 76 insertions(+), 6 deletions(-)
+
+diff --git a/core/libs/prx/libAstroHybridHost/CMakeLists.txt b/core/libs/prx/libAstroHybridHost/CMakeLists.txt
+index 7a1da537a8..cab1f746df 100644
 --- a/core/libs/prx/libAstroHybridHost/CMakeLists.txt
 +++ b/core/libs/prx/libAstroHybridHost/CMakeLists.txt
 @@ -1,6 +1,8 @@
@@ -11,6 +25,8 @@
 +target_include_directories(libAstroHybridHost PRIVATE ${LIBS_INCLUDE_DIR} ${ANYPS5_SDL2_INCLUDE_DIR})
 +target_link_libraries(libAstroHybridHost PRIVATE libScePad SDL2-static)
  configure_windows_unwind(libAstroHybridHost)
+diff --git a/core/libs/prx/libAstroHybridHost/Export.cpp b/core/libs/prx/libAstroHybridHost/Export.cpp
+index 4dc649f966..173862ddeb 100644
 --- a/core/libs/prx/libAstroHybridHost/Export.cpp
 +++ b/core/libs/prx/libAstroHybridHost/Export.cpp
 @@ -2,6 +2,8 @@
@@ -31,21 +47,19 @@
  
  struct PadTouch {
      std::uint16_t x;
-@@ -73,9 +75,10 @@
+@@ -73,9 +75,10 @@ struct HostCallbacks {
      void (*publishPad)(void* user, int port, const PadState* state);
      void (*requestExit)(void* user, int code);
      int (*fetchPadOutput)(void* user, int port, std::uint32_t* seen, PadOutput* out);
--};
--
--static_assert(sizeof(HostCallbacks) == 96);
 +    int (*windowInput)(int kind, int a, int b);
-+};
-+
+ };
+ 
+-static_assert(sizeof(HostCallbacks) == 96);
 +static_assert(sizeof(HostCallbacks) == 104);
  
  struct Registration {
      KernelEqueue eq;
-@@ -171,6 +174,63 @@
+@@ -171,6 +174,63 @@ int DonateGuestRange(void*, std::uint64_t size, std::uint64_t* base) {
      return 0;
  }
  
@@ -109,7 +123,7 @@
  void PublishPad(void*, int port, const PadState* state) {
      if (state == nullptr) return;
      PadInputState input{};
-@@ -184,7 +244,15 @@
+@@ -184,7 +244,15 @@ void PublishPad(void*, int port, const PadState* state) {
          input.touch[i].y = state->touch[i].y;
          input.touch[i].id = state->touch[i].id;
      }
@@ -126,7 +140,7 @@
  }
  
  void RequestExit(void*, int code) {
-@@ -210,7 +278,7 @@
+@@ -210,7 +278,7 @@ int FetchPadOutput(void*, int port, std::uint32_t* seen, PadOutput* out) {
      return 1;
  }
  

@@ -1,0 +1,141 @@
+From c135897ab2e55d0d4fe634a6b800e7c59874b649 Mon Sep 17 00:00:00 2001
+From: rwwo8 <rwwo8@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 17:10:39 +0300
+Subject: [PATCH 09/12] Yotei: KYTY_CFG_CLONE_TAILS copies small shared tail
+ blocks so the CFG structurizes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../shader/recompiler/CodegenFingerprint.cpp  |  3 +
+ .../shader/recompiler/CodegenOptions.cpp      |  1 +
+ .../shader/recompiler/CodegenOptions.h        |  7 +++
+ .../recompiler/frontend/cfg/ShaderCFG.cpp     | 58 +++++++++++++++++++
+ 4 files changed, 69 insertions(+)
+
+diff --git a/src/graphics/shader/recompiler/CodegenFingerprint.cpp b/src/graphics/shader/recompiler/CodegenFingerprint.cpp
+index 5e8bd530..1f97fdb9 100644
+--- a/src/graphics/shader/recompiler/CodegenFingerprint.cpp
++++ b/src/graphics/shader/recompiler/CodegenFingerprint.cpp
+@@ -120,6 +120,9 @@ std::vector<uint8_t> CodegenFingerprint() {
+ 	if (options.branchless_lds) {
+ 		b.Text("branchless_lds");
+ 	}
++	if (options.cfg_clone_tails) {
++		b.Text("cfg_clone_tails1");
++	}
+ 	if (options.cfg_clone_exits) {
+ 		b.Text("cfg_clone_exits2"); // 2: MergeIgnoringReturnArms
+ 	}
+diff --git a/src/graphics/shader/recompiler/CodegenOptions.cpp b/src/graphics/shader/recompiler/CodegenOptions.cpp
+index 6cd6a763..31a1f9f5 100644
+--- a/src/graphics/shader/recompiler/CodegenOptions.cpp
++++ b/src/graphics/shader/recompiler/CodegenOptions.cpp
+@@ -61,6 +61,7 @@ CodegenOptions FromEnvironment() {
+ 	    EnvFlag("KYTY_PS_HELPER_ATOMICS_SKIP", options.ps_helper_atomics_skip);
+ 	options.volatile_loads         = EnvFlag("KYTY_VOLATILE_LOADS", options.volatile_loads);
+ 	options.cfg_clone_exits = EnvFlag("KYTY_CFG_CLONE_EXITS", options.cfg_clone_exits);
++	options.cfg_clone_tails = EnvFlag("KYTY_CFG_CLONE_TAILS", options.cfg_clone_tails);
+ 	if (const auto* list = std::getenv("KYTY_LOOP_GUARD_SHADERS"); list != nullptr) {
+ 		options.loop_guard_all = std::strcmp(list, "all") == 0 || std::strcmp(list, "*") == 0;
+ 		std::string_view text(options.loop_guard_all ? "" : list);
+diff --git a/src/graphics/shader/recompiler/CodegenOptions.h b/src/graphics/shader/recompiler/CodegenOptions.h
+index 1d71d48c..8ef311d5 100644
+--- a/src/graphics/shader/recompiler/CodegenOptions.h
++++ b/src/graphics/shader/recompiler/CodegenOptions.h
+@@ -222,6 +222,13 @@ struct CodegenOptions {
+ 	// the region of the outer selection externally entered (Wolverine's 0x09161b28ae4039bb). The
+ 	// copies run the same instructions; nothing after them can tell them apart.
+ 	bool cfg_clone_exits = false;
++	// KYTY_CFG_CLONE_TAILS=1 (default 0): like KYTY_CFG_CLONE_EXITS for a small shared block that
++	// ends in a plain branch (at most 16 instructions, one successor, not a loop header or latch):
++	// each extra predecessor gets its own copy, and structurization is retried (up to 4 rounds).
++	// Ghost of Yotei's CS 0x2b6417d1a9a30084 jumps from inside an if (0x2d10) and from its sibling
++	// path (0x2d14) into one tail 0x2d30..0x2d44, so the if's region was externally entered and the
++	// whole shader ran in the dispatcher loop (~6 s per dispatch on an RTX 4070 Ti).
++	bool cfg_clone_tails = false;
+ 	// KYTY_LOOP_GUARD=<n> with KYTY_LOOP_GUARD_SHADERS=<hash>[,<hash>...] (hexadecimal guest shader
+ 	// hashes): a diagnostic for a GPU hang suspected in a shader loop. Every structured loop of a
+ 	// listed shader counts iterations against one per-invocation budget; an invocation that has
+diff --git a/src/graphics/shader/recompiler/frontend/cfg/ShaderCFG.cpp b/src/graphics/shader/recompiler/frontend/cfg/ShaderCFG.cpp
+index 1f5510ad..1e4bc907 100644
+--- a/src/graphics/shader/recompiler/frontend/cfg/ShaderCFG.cpp
++++ b/src/graphics/shader/recompiler/frontend/cfg/ShaderCFG.cpp
+@@ -4,6 +4,7 @@
+ #include "graphics/shader/recompiler/CodegenOptions.h"
+ 
+ #include <algorithm>
++#include <cstdio>
+ #include <fmt/format.h>
+ #include <iterator>
+ #include <map>
+@@ -2398,6 +2399,49 @@ bool CloneSharedExitBlocks(Graph& graph) {
+ 	return cloned;
+ }
+ 
++// KYTY_CFG_CLONE_TAILS (CodegenOptions::cfg_clone_tails): gives every extra predecessor of a small
++// shared block ending in a plain branch its own copy. Returns whether anything was copied.
++bool CloneSharedTailBlocks(Graph& graph) {
++	constexpr uint32_t MaxInstructions = 16;
++	const auto is_back_edge = [&](uint32_t from, uint32_t to) {
++		return std::ranges::any_of(graph.back_edges,
++		                           [&](const BackEdge& edge) { return edge.from == from && edge.to == to; });
++	};
++	bool       cloned = false;
++	const auto count  = graph.blocks.size();
++	for (size_t index = 0; index < count; index++) {
++		const auto tail = graph.blocks[index];
++		if (tail.terminator.kind != TerminatorKind::Branch || tail.successors.size() != 1 ||
++		    tail.predecessors.size() < 2 || tail.inst_end - tail.inst_begin > MaxInstructions ||
++		    tail.id == graph.entry_block || is_back_edge(tail.id, tail.successors[0]) ||
++		    std::ranges::any_of(tail.predecessors, [&](uint32_t p) { return is_back_edge(p, tail.id); })) {
++			continue;
++		}
++		for (size_t p = 1; p < tail.predecessors.size(); p++) {
++			auto* predecessor = graph.FindBlock(tail.predecessors[p]);
++			if (predecessor == nullptr || predecessor->terminator.kind == TerminatorKind::IndirectBranch ||
++			    std::ranges::count(predecessor->successors, tail.id) != 1) {
++				continue;
++			}
++			BasicBlock copy   = tail;
++			copy.id           = static_cast<uint32_t>(graph.blocks.size());
++			copy.predecessors = {predecessor->id};
++			copy.dominators.clear();
++			copy.post_dominators.clear();
++			const auto copy_id = copy.id;
++			ReplaceValue(predecessor->successors, tail.id, copy_id);
++			ReplaceTerminatorTarget(predecessor->terminator, tail.id, copy_id);
++			graph.blocks.push_back(std::move(copy));
++			cloned = true;
++		}
++	}
++	if (cloned) {
++		RebuildPredecessors(graph);
++		RecomputeAnalyses(graph);
++	}
++	return cloned;
++}
++
+ } // namespace
+ 
+ bool Structurize(Graph& graph) {
+@@ -2442,6 +2486,20 @@ bool Structurize(Graph& graph) {
+ 			}
+ 		}
+ 	}
++	if (GetCodegenOptions().cfg_clone_tails && !graph.irreducible && !graph.unsupported) {
++		Graph cloned = graph;
++		std::printf("Kyty CFG clone tails: trying %zu blocks\n", cloned.blocks.size());
++		std::fflush(stdout);
++		for (int round = 0; round < 4 && CloneSharedTailBlocks(cloned); round++) {
++			structured = cloned;
++			if (StructurizeImpl(structured)) {
++				graph = std::move(structured);
++				return true;
++			}
++			std::printf("Kyty CFG clone tails: round %d, %zu blocks, still failing: %s\n", round, cloned.blocks.size(), structured.unsupported_reason.c_str());
++			std::fflush(stdout);
++		}
++	}
+ 	SetFailure(graph, failure_kind, failure_block, failure_reason);
+ 	return false;
+ }

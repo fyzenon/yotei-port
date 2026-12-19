@@ -1,0 +1,256 @@
+From 71d2f2b24add2b8961da827ed564d6bd6c376461 Mon Sep 17 00:00:00 2001
+From: rwwo8 <rwwo8@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 17:10:41 +0300
+Subject: [PATCH 12/12] Yotei: bridge ABI 1.5, the window's keyboard and mouse
+ reach the host; controller events in the background
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/graphics/presentation/window.h          |  3 +
+ src/graphics/presentation/window/window.cpp | 65 ++++++++++++++++++++-
+ src/hybrid/kytyGpuApi.h                     |  6 +-
+ src/hybrid/kytyGpuBridge.cpp                | 35 ++++++++++-
+ 4 files changed, 104 insertions(+), 5 deletions(-)
+
+diff --git a/src/graphics/presentation/window.h b/src/graphics/presentation/window.h
+index f70995aa..c744905c 100644
+--- a/src/graphics/presentation/window.h
++++ b/src/graphics/presentation/window.h
+@@ -8,6 +8,9 @@ namespace Libs::Graphics {
+ 
+ class Presenter;
+ 
++using WindowInput = int (*)(int kind, int a, int b);
++void WindowSetInput(WindowInput input);
++
+ [[nodiscard]] Presenter& WindowInit(uint32_t width, uint32_t height);
+ void                     WindowRun();
+ void                     WindowShutdown();
+diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
+index 629109cb..3c070972 100644
+--- a/src/graphics/presentation/window/window.cpp
++++ b/src/graphics/presentation/window/window.cpp
+@@ -135,6 +135,7 @@ struct EventController {
+ namespace {
+ 
+ std::unique_ptr<WindowContext> g_window;
++WindowInput g_input = nullptr;
+ 
+ } // namespace
+ 
+@@ -211,7 +212,7 @@ static void GameEventKeyboard(const EventKeyboard& key) {
+ 	if (fullscreen_key_event && key.up) {
+ 		fullscreen_key = SDLK_UNKNOWN;
+ 	}
+-	if ((key.down || key.up) && !key.repeat && !fullscreen_key_event) {
++	if (g_input == nullptr && (key.down || key.up) && !key.repeat && !fullscreen_key_event) {
+ 		HostInputKey(key.key_code, key.down);
+ 	}
+ }
+@@ -304,6 +305,8 @@ static void GameEventController([[maybe_unused]] const EventController& f) {
+ 			return;
+ 		}
+ 		int id = SDL_GetJoystickID(SDL_GetGamepadJoystick(pad));
++		LOGF("Controller connected: %d \"%s\" (%04x:%04x)\n", id, SDL_GetGamepadName(pad),
++		     SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
+ 		Controller::Connect(id);
+ 	}
+ 
+@@ -507,6 +510,55 @@ void WindowContext::ProcessDisplayEvent(const SDL_DisplayEvent& display) {
+ 	}
+ }
+ 
++void WindowSetInput(WindowInput input) {
++	g_input = input;
++}
++
++// Keep SDL3 window ownership here. Leave gamepads and presentation shortcuts to Kyty.
++static bool ForwardWindowInput(SDL_Window* window, const SDL_Event& event) {
++	if (g_input == nullptr || SDL_GetWindowFromEvent(&event) != window) {
++		return false;
++	}
++	int capture = -1;
++	switch (event.type) {
++		case SDL_EVENT_WINDOW_FOCUS_LOST:
++		case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
++			g_input(0, 0, 0);
++			SDL_SetWindowRelativeMouseMode(window, false);
++			return false;
++		case SDL_EVENT_KEY_DOWN:
++		case SDL_EVENT_KEY_UP:
++			// Let Kyty handle Alt+Enter. Always forward releases, even if Alt changed.
++			if (event.key.down && (event.key.mod & SDL_KMOD_ALT) != 0 &&
++			    (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
++				return false;
++			}
++			if (!event.key.repeat) {
++				capture = g_input(1, event.key.scancode, event.key.down);
++			}
++			break;
++		case SDL_EVENT_MOUSE_BUTTON_DOWN:
++		case SDL_EVENT_MOUSE_BUTTON_UP:
++			capture = g_input(2, event.button.button, event.button.down);
++			break;
++		case SDL_EVENT_MOUSE_MOTION:
++			g_input(3, static_cast<int>(event.motion.xrel), static_cast<int>(event.motion.yrel));
++			break;
++		case SDL_EVENT_MOUSE_WHEEL: {
++			const float y = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y;
++			g_input(4, (y > 0) - (y < 0), 0);
++			break;
++		}
++		default: return false;
++	}
++	if (capture >= 0 && !SDL_SetWindowRelativeMouseMode(window, capture != 0)) {
++		LOGF("Relative mouse mode failed: %s\n", SDL_GetError());
++		g_input(0, 0, 0);
++	}
++	// GameEventKeyboard still owns presentation hotkeys, with pad mapping disabled.
++	return event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_KEY_UP;
++}
++
+ void WindowContext::ProcessEvent(double time_s) {
+ 	auto& game  = loop;
+ 	auto* event = &game.event;
+@@ -514,11 +566,13 @@ void WindowContext::ProcessEvent(double time_s) {
+ 		const bool pressed = event->type == SDL_EVENT_KEY_DOWN && event->key.repeat == 0;
+ 		switch (event->key.key) {
+ 			case SDLK_F7:
++				if (g_input != nullptr) break;
+ 				if (pressed) {
+ 					HostInputToggleMouseToJoystick();
+ 				}
+ 				return;
+ 			case SDLK_F8:
++				if (g_input != nullptr) break;
+ 				if (pressed) {
+ 					Controller::CycleKeyboardPlayer();
+ 				}
+@@ -543,6 +597,13 @@ void WindowContext::ProcessEvent(double time_s) {
+ 		}
+ 	}
+ 	if (ProcessSystemOverlayInput(*event)) {
++		// The overlay may have opened between a press and its release.
++		if (event->type == SDL_EVENT_KEY_UP || event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
++			ForwardWindowInput(window, *event);
++		}
++		return;
++	}
++	if (ForwardWindowInput(window, *event)) {
+ 		return;
+ 	}
+ 	if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST) {
+@@ -842,6 +903,8 @@ static void WindowCreate(WindowContext& context) {
+ 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+ 	}
+ #endif
++	// The controller keeps working when another window (overlay, launcher, chat) has focus, as on a console.
++	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+ 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+ 		EXIT("%s\n", SDL_GetError());
+ 	}
+diff --git a/src/hybrid/kytyGpuApi.h b/src/hybrid/kytyGpuApi.h
+index a1e1c261..c50b3496 100644
+--- a/src/hybrid/kytyGpuApi.h
++++ b/src/hybrid/kytyGpuApi.h
+@@ -21,7 +21,7 @@ extern "C" {
+ #endif
+ 
+ #define KYTY_GPU_ABI_VERSION_MAJOR 1u
+-#define KYTY_GPU_ABI_VERSION_MINOR 4u
++#define KYTY_GPU_ABI_VERSION_MINOR 5u
+ #define KYTY_GPU_ABI_VERSION ((KYTY_GPU_ABI_VERSION_MAJOR << 16u) | KYTY_GPU_ABI_VERSION_MINOR)
+ 
+ #if defined(_WIN32)
+@@ -150,6 +150,10 @@ typedef struct KytyGpuHostCallbacks {
+ 	 * *seen) when it changed, 0 when not. Kyty owns the physical controller, so the DLL applies it
+ 	 * (rumble, light bar, DualSense trigger effects). May be null, as in a 1.3 host's table. */
+ 	int (*fetch_pad_output)(void* user, int port, uint32_t* seen, KytyGpuPadOutput* out);
++	/* ABI 1.5, optional. No SDL structs cross the ABI. (kind, a, b):
++	 * 0 reset, 1 USB scancode/down, 2 mouse button/down, 3 relative dx/dy,
++	 * 4 vertical wheel sign/0. Returns -1 unchanged, 0 release, 1 capture mouse. */
++	int (*window_input)(int kind, int a, int b);
+ } KytyGpuHostCallbacks;
+ 
+ /* The callback table of a 1.3 host, the oldest the DLL accepts. */
+diff --git a/src/hybrid/kytyGpuBridge.cpp b/src/hybrid/kytyGpuBridge.cpp
+index 78f299b3..039b2d2e 100644
+--- a/src/hybrid/kytyGpuBridge.cpp
++++ b/src/hybrid/kytyGpuBridge.cpp
+@@ -56,6 +56,9 @@ void InitAgcDriver_1(Loader::SymbolDatabase* s);
+ void InitLibKernel_1_Mem(Loader::SymbolDatabase* s);
+ namespace LibGen5 {
+ void InitVideoOut_1(Loader::SymbolDatabase* s);
++namespace VrrStatus {
++void InitVideoOutVrrStatus_1(Loader::SymbolDatabase* s);
++} // namespace VrrStatus
+ } // namespace LibGen5
+ } // namespace Libs
+ 
+@@ -216,9 +219,7 @@ void Pump() {
+ 	}
+ }
+ 
+-// Input. Kyty's window turns keyboard and gamepad events into Kyty pad state (the same path
+-// kyty_emulator uses); the relay reads that state and publishes it to the host's pad library,
+-// which the game reads.
++// Kyty owns gamepads. Hosts with window_input compose keyboard/mouse with each relay sample.
+ std::thread       g_relay;
+ std::atomic<bool> g_relay_stop {false};
+ 
+@@ -420,6 +421,7 @@ int ApiInit(const KytyGpuHostCallbacks* host) {
+ 	Loader::SymbolDatabase symbols;
+ 	Libs::InitAgcDriver_1(&symbols);
+ 	Libs::LibGen5::InitVideoOut_1(&symbols);
++	Libs::LibGen5::VrrStatus::InitVideoOutVrrStatus_1(&symbols);
+ 	Libs::InitLibKernel_1_Mem(&symbols);
+ 
+ 	uint32_t missing = 0;
+@@ -497,6 +499,12 @@ void RendererThread() {
+ 		Config::ConfigOptions options {};
+ 		options.screen_width  = EnvironmentSize("KYTY_GPU_WIDTH", options.screen_width);
+ 		options.screen_height = EnvironmentSize("KYTY_GPU_HEIGHT", options.screen_height);
++		// Diagnostic: KYTY_GPU_SHADER_DUMP=1 writes each guest shader (original code + SPIR-V) to _Shaders.
++		if (const char* dump = std::getenv("KYTY_GPU_SHADER_DUMP"); dump != nullptr && dump[0] == '1') {
++			options.graphics_debug_dump_enabled = true;
++			options.shader_log_direction        = Config::LogDirection::File; // also the decoded .rdna2 text
++			options.printf_direction            = Config::LogDirection::File; // LOGF lines (CFG fallback reasons) to _kyty.txt
++		}
+ 		subsystems.Initialize<Config::Lifecycle>();
+ 		Config::Load(options);
+ 		subsystems.Initialize<Log::Lifecycle>();
+@@ -511,6 +519,7 @@ void RendererThread() {
+ 			g_renderer_result = 0;
+ 		}
+ 		g_renderer_ready.notify_all();
++		Libs::Graphics::WindowSetInput(g_host.window_input);
+ 		Libs::Graphics::WindowRun();
+ 		if (!g_shutdown_requested.load(std::memory_order_acquire)) {
+ 			if (g_host.request_exit != nullptr) {
+@@ -557,6 +566,26 @@ int ApiStartGraphics() {
+ 			return KYTY_GPU_E_HOST_CALLBACK;
+ 		}
+ 		Libs::LibKernel::Memory::AdoptHostPlaceholders(LowBase, LowSize);
++		// Title-specific fixed ranges, "base+size,base+size" (hex). Ghost of Yotei maps its direct-memory
++		// pools at 0x1000000000 + {0, 0x1000000000, 0x4000000000} with MAP_FIXED through sceKernelBatchMap
++		// (eboot f_1100570, offset table 0x1b95200) and ignores the result, so the range must be Kyty's.
++		if (const char* ranges = std::getenv("KYTY_GPU_FIXED_RANGES"); ranges != nullptr) {
++			for (const char* p = ranges; *p != '\0';) {
++				char*          end  = nullptr;
++				const uint64_t base = std::strtoull(p, &end, 16);
++				const uint64_t size = (end != nullptr && *end == '+') ? std::strtoull(end + 1, &end, 16) : 0;
++				uint64_t       got  = base;
++				if (size == 0 || g_host.donate_guest_range(g_host.user, size, &got) != 0 || got != base) {
++					Log(2, "start_graphics: the host could not release KYTY_GPU_FIXED_RANGES 0x%llx + 0x%llx",
++					    static_cast<unsigned long long>(base), static_cast<unsigned long long>(size));
++					return KYTY_GPU_E_HOST_CALLBACK;
++				}
++				Libs::LibKernel::Memory::AdoptHostPlaceholders(base, size);
++				Log(0, "start_graphics: fixed range 0x%llx + 0x%llx", static_cast<unsigned long long>(base),
++				    static_cast<unsigned long long>(size));
++				p = (end != nullptr && *end == ',') ? end + 1 : (end != nullptr ? end : p + std::strlen(p));
++			}
++		}
+ 		const uint64_t gib     = EnvironmentSize("KYTY_GPU_GUEST_GIB", 64);
+ 		uint64_t       base    = 0;
+ 		const int      donated = g_host.donate_guest_range(g_host.user, gib << 30u, &base);

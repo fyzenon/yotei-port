@@ -1,0 +1,83 @@
+From d1c22224e5069d02e7f85bfcdc8044df997dfd8b Mon Sep 17 00:00:00 2001
+From: rwwo8 <rwwo8@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 17:10:42 +0300
+Subject: [PATCH 5/6] Yotei: CheckedReleaseDirectMemory and BatchMap2 go to
+ Kyty; videodec2 trace lines
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ core/libs/prx/libSceVideodec2/Export.cpp        |  5 +++++
+ core/libs/prx/libkernel/DirectMemory/Export.cpp | 14 ++++++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/core/libs/prx/libSceVideodec2/Export.cpp b/core/libs/prx/libSceVideodec2/Export.cpp
+index 3ffb7a3ca4..85c87d739e 100644
+--- a/core/libs/prx/libSceVideodec2/Export.cpp
++++ b/core/libs/prx/libSceVideodec2/Export.cpp
+@@ -212,6 +212,7 @@ struct Decoder {
+     std::uint32_t sampleBytes = 1;
+     std::map<const void*, Picture> pictures;
+     std::uint64_t decoded = 0;
++    std::uint64_t emitted = 0; // pictures handed out, for APS5_TRACE_VIDEODEC
+     std::mutex mutex;
+     AVCodecContext* context = nullptr;
+     SwsContext* scaler = nullptr;
+@@ -469,6 +470,7 @@ void EmitDecoded(std::uint64_t handle, Decoder& decoder, FrameBuffer* frame, Out
+     decoder.pictures[frame->frameBuffer] = timestamps;
+     std::lock_guard guard(lock);
+     if (decoders.contains(handle)) pictureOwners[frame->frameBuffer] = handle;
++    if (Trace() && ++decoder.emitted <= 3) std::fprintf(stderr, "[videodec2] picture %llu out: %ux%u\n", static_cast<unsigned long long>(decoder.emitted), decoder.width, decoder.height);
+ }
+ 
+ }
+@@ -537,8 +539,10 @@ int APS5_VABI sceVideodec2Decode_nid_postfix(std::uint64_t handle, const InputDa
+     std::lock_guard guard(decoder.mutex);
+     if (!input->auData || input->auSize == 0) {
+         ClearOutput(decoder, frame, output);
++        if (Trace()) std::fprintf(stderr, "[videodec2] Decode after %llu: empty access unit (data %p)\n", static_cast<unsigned long long>(decoder.decoded), input->auData);
+         return input->auData ? Videodec2ErrorAccessUnitSize : Videodec2ErrorAccessUnitPointer;
+     }
++    if (Trace() && decoder.decoded >= 3 && decoder.decoded % 50 == 0) std::fprintf(stderr, "[videodec2] Decode #%llu: %zu pictures waiting, %zu inputs pending\n", static_cast<unsigned long long>(decoder.decoded), decoder.ready.size(), decoder.inputs.size());
+     if (Trace() && decoder.decoded < 3) std::fprintf(stderr, "[videodec2] Decode input=%llu frame=%llu output=%llu au=%llu pts=%llu size=%ux%u fb=%p/%llu\n", static_cast<unsigned long long>(input->thisSize), static_cast<unsigned long long>(frame ? frame->thisSize : 0), static_cast<unsigned long long>(output->thisSize), static_cast<unsigned long long>(input->auSize), static_cast<unsigned long long>(input->ptsData), decoder.width, decoder.height, frame ? frame->frameBuffer : nullptr, static_cast<unsigned long long>(frame ? frame->frameBufferSize : 0));
+     ++decoder.decoded;
+     const Picture picture{input->ptsData, input->dtsData, input->attachedData};
+@@ -616,6 +620,7 @@ int APS5_VABI sceVideodec2Flush_nid_postfix(std::uint64_t handle, FrameBuffer* f
+         decoder.flushing = true;
+     }
+     EmitDecoded(handle, decoder, frame, output);
++    if (Trace()) std::fprintf(stderr, "[videodec2] Flush after %llu decodes: picture %d\n", static_cast<unsigned long long>(decoder.decoded), output->isValid ? 1 : 0);
+     return 0;
+ }
+ 
+diff --git a/core/libs/prx/libkernel/DirectMemory/Export.cpp b/core/libs/prx/libkernel/DirectMemory/Export.cpp
+index 8ac62570a5..2405c9aaeb 100644
+--- a/core/libs/prx/libkernel/DirectMemory/Export.cpp
++++ b/core/libs/prx/libkernel/DirectMemory/Export.cpp
+@@ -575,6 +575,11 @@ int APS5_VABI sceKernelVirtualQuery(const void* addr, int flags, VirtualQueryInf
+ // ---------------------------------------------------------------------------
+ 
+ int APS5_VABI sceKernelCheckedReleaseDirectMemory(int64_t start, size_t len) {
++ // Yotei imports it (hwVSPCmp5tM); with Kyty owning direct memory the release must go there too.
++ if (KytyGpuEngine()) {
++  static const auto kyty = KytyGpuExport<int (APS5_VABI*)(int64_t, size_t)>("hwVSPCmp5tM");
++  return kyty(start, len);
++ }
+  if (start < 0 || (static_cast<uint64_t>(start) & (PS5_PAGE_SIZE - 1)) != 0 || (len & (PS5_PAGE_SIZE - 1)) != 0) return SCE_KERNEL_ERROR_EINVAL;
+  if (len == 0) return 0;
+  if (!DirectMemoryClaimRelease(start, len, true)) return SCE_KERNEL_ERROR_ENOENT;
+@@ -703,6 +708,15 @@ int APS5_VABI sceKernelBatchMap(KernelBatchMapEntry* entries, int num_entries, i
+ }
+ 
+ int APS5_VABI sceKernelBatchMap2(KernelBatchMapEntry* entries, int num_entries, int* num_entries_out, int flags) {
++ // Yotei maps Kyty-allocated direct memory through BatchMap/BatchMap2 (first boot: AnyPS5 threw
++ // "direct memory range 0x200000+0x26c00000 references unallocated physical page"); same entry layout.
++ if (KytyGpuEngine()) {
++  static const auto kyty = KytyGpuExport<int (APS5_VABI*)(KernelBatchMapEntry*, int, int*, int)>("kBJzF8x4SyE");
++  const int status = kyty(entries, num_entries, num_entries_out, flags);
++  for (int i = 0; entries != nullptr && i < num_entries; ++i)
++   KytyGpuTrace(entries[i].operation == 1 ? "BatchMap unmap" : "BatchMap map", reinterpret_cast<const void*>(entries[i].offset), entries[i].start, entries[i].length, flags | (entries[i].operation << 16), status);
++  return status;
++ }
+  if (!entries || num_entries < 0) return SCE_KERNEL_ERROR_EINVAL;
+  constexpr int OpMapDirect = 0;
+  constexpr int OpUnmap = 1;

@@ -1,0 +1,624 @@
+From 91fa878ea9a7714a764e78acb6289cb68773cf11 Mon Sep 17 00:00:00 2001
+From: rwwo8 <rwwo8@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 17:10:38 +0300
+Subject: [PATCH 08/12] Yotei: AGC exports the game imports, direct-memory
+ release and BatchMap2, RenderDoc capture at a chosen flip
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/graphics/presentation/renderDoc.cpp |   9 ++
+ src/hybrid/kytyGpuNids.inc              | 179 ++++++++++++------------
+ src/hybrid/kyty_gpu.def                 | 179 ++++++++++++------------
+ src/libs/agc.cpp                        |  49 ++++++-
+ src/libs/agc.h                          |   7 +
+ src/libs/libAgcDriver.cpp               |   3 +
+ tools/hybrid/build_kyty_gpu.py          |   6 +-
+ tools/hybrid/gen_kyty_gpu_exports.py    |   5 +-
+ 8 files changed, 260 insertions(+), 177 deletions(-)
+
+diff --git a/src/graphics/presentation/renderDoc.cpp b/src/graphics/presentation/renderDoc.cpp
+index ebd7c250..02c2aed9 100644
+--- a/src/graphics/presentation/renderDoc.cpp
++++ b/src/graphics/presentation/renderDoc.cpp
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <atomic>
+ #include <chrono>
++#include <cstdlib>
+ #include <cstdio>
+ #include <filesystem>
+ #include <renderdoc_app.h>
+@@ -163,6 +164,14 @@ static void StartCapture() {
+ }
+ 
+ void RenderDocOnGuestFlip(RenderContext& renderer) {
++	static const unsigned long long capture_at = [] {
++		const char* value = std::getenv("KYTY_RENDERDOC_FLIP");
++		return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ull;
++	}();
++	static unsigned long long flips = 0;
++	if (capture_at != 0 && ++flips == capture_at) {
++		RenderDocRequestCapture();
++	}
+ 	const auto state = g_state.load(std::memory_order_acquire);
+ 	if (g_api == nullptr || state == RenderDocState::Idle) {
+ 		return;
+diff --git a/src/hybrid/kytyGpuNids.inc b/src/hybrid/kytyGpuNids.inc
+index dfb5ab2b..0b60145d 100644
+--- a/src/hybrid/kytyGpuNids.inc
++++ b/src/hybrid/kytyGpuNids.inc
+@@ -4,7 +4,7 @@ KYTY_GPU_NID(1, "-HOOCn0JY48", "libSceAgc.prx", "AgcDcbSetShRegistersIndirect",
+ KYTY_GPU_NID(2, "-KRzWekV120", "libSceAgc.prx", "AgcDcbSetIndexSize_0600", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(3, "-RnpfpxIhec", "libSceAgc.prx", "AgcAcbDmaData", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(4, "0fWWK5uG9rQ", "libSceAgc.prx", "AgcQueueEndOfPipeActionPatchAddress", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(5, "1rZSWUv1IRc", "libSceAgc.prx", "AgcDcbCopyData", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(5, "1q1titRBL6o", "libSceAgc.prx", "AgcDcbDrawIndirect", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(6, "23LRUSvYu1M", "libSceAgc.prx", "AgcInit", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(7, "2JtWUUiYBXs", "libSceAgc.prx", "AgcGetRegisterDefaults2", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(8, "3KDcnM3lrcU", "libSceAgc.prx", "AgcWaitRegMemPatchAddress", KYTY_GPU_BINDING_KYTY)
+@@ -12,91 +12,98 @@ KYTY_GPU_NID(9, "57labkp+rSQ", "libSceAgc.prx", "AgcDcbAcquireMem", KYTY_GPU_BIN
+ KYTY_GPU_NID(10, "6lNcCp+fxi4", "libSceAgc.prx", "AgcSetUcRegIndirectPatchSetAddress", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(11, "6mFxkVqdmbQ", "libSceAgc.prx", "AgcAcbPopMarker", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(12, "8N2tmT3jmC8", "libSceAgc.prx", "AgcDcbSetIndexCount", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(13, "Abendgtz+3o", "libSceAgc.prx", "AgcCbDispatchGetSize", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(14, "B+aG9DUnTKA", "libSceAgc.prx", "AgcDcbDrawIndexOffset", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(15, "BfBDZGbti7A", "libSceAgc.prx", "AgcGetIsTrinityMode", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(16, "CtB+A9-VxO0", "libSceAgc.prx", "AgcDcbDispatchIndirect", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(17, "D9sr1xGUriE", "libSceAgc.prx", "AgcCreatePrimState", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(18, "DwICrVxerkY", "libSceAgc.prx", "AgcAcbRewind", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(19, "H7uZqCoNuWk", "libSceAgc.prx", "AgcDcbPopMarker", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(20, "HV4j+E0MBHE", "libSceAgc.prx", "AgcCreateInterpolantMapping", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(21, "JrtiDtKeS38", "libSceAgc.prx", "AgcAcbResetQueue", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(13, "AAeX-U5-P3M", "libSceAgc.prx", "AgcGetDefaultCxStateFlat", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(14, "Abendgtz+3o", "libSceAgc.prx", "AgcCbDispatchGetSize", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(15, "BIPexNBSGog", "libSceAgc.prx", "AgcDcbCondExec", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(16, "BfBDZGbti7A", "libSceAgc.prx", "AgcGetIsTrinityMode", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(17, "CtB+A9-VxO0", "libSceAgc.prx", "AgcDcbDispatchIndirect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(18, "D9sr1xGUriE", "libSceAgc.prx", "AgcCreatePrimState", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(19, "DwICrVxerkY", "libSceAgc.prx", "AgcAcbRewind", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(20, "GPbUp9jXQa8", "libSceAgc.prx", "AgcAcbWaitUntilSafeForRendering", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(21, "H7uZqCoNuWk", "libSceAgc.prx", "AgcDcbPopMarker", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(22, "KT-hTp-Ch14", "libSceAgc.prx", "AgcAcbAcquireMem", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(23, "LtTouSCZjHM", "libSceAgc.prx", "AgcCbNop", KYTY_GPU_BINDING_KYTY)
+ KYTY_GPU_NID(24, "MWiElSNE8j8", "libSceAgc.prx", "AgcDcbWaitUntilSafeForRendering", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(25, "Qrj4c+61z4A", "libSceAgc.prx", "AgcSetShRegIndirectPatchSetAddress", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(26, "RmaJwLtc8rY", "libSceAgc.prx", "AgcDcbSetBaseIndirectArgs", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(27, "T6xuVw0KUJo", "libSceAgc.prx", "AgcDebugRaiseException", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(28, "TRO721eVt4g", "libSceAgc.prx", "AgcDcbResetQueue", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(29, "UZbQjYAwwXM", "libSceAgc.prx", "AgcCbSetShRegistersDirect", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(30, "V++UgBtQhn0", "libSceAgc.prx", "AgcGetDataPacketPayloadAddress", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(31, "VmW0Tdpy420", "libSceAgc.prx", "AgcDcbWaitRegMem", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(32, "WmAc2MEj6Io", "libSceAgc.prx", "AgcDcbDmaData", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(33, "YUeqkyT7mEQ", "libSceAgc.prx", "AgcDcbSetFlip", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(34, "Yw0jKSqop+E", "libSceAgc.prx", "AgcDcbDrawIndexAuto", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(35, "ZvwO9euwYzc", "libSceAgc.prx", "AgcDcbSetCxRegistersIndirect", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(36, "aJf+j5yntiU", "libSceAgc.prx", "AgcDcbEventWrite", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(37, "bxGoVxpdSPQ", "libSceAgc.prx", "AgcCbSetShRegisterRangeDirectGetSize", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(38, "cFazmnXpJOE", "libSceAgc.prx", "AgcAcbEventWrite", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(39, "cpCILPya5Zk", "libSceAgc.prx", "AgcAcbPushMarker", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(40, "d-6uF9sZDIU", "libSceAgc.prx", "AgcSetCxRegIndirectPatchAddRegisters", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(41, "dolOmWH+huQ", "libSceAgc.prx", "AgcGetFusedShaderSize", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(42, "eZ4+17OQz4Q", "libSceAgc.prx", "AgcAcbWriteData", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(43, "f3dg2CSgRKY", "libSceAgc.prx", "AgcCreateShader", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(44, "fPSCdQxgpSw", "libSceAgc.prx", "AgcWriteDataPatchSetAddressOrOffset", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(45, "fd5Bp5tGTgo", "libSceAgc.prx", "AgcFuseShaderHalves_0200", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(46, "h9z6+0hEydk", "libSceAgc.prx", "AgcSuspendPoint", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(47, "htn36gPnBk4", "libSceAgc.prx", "AgcAcbWaitRegMem", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(48, "hvUfkUIQcOE", "libSceAgc.prx", "AgcDcbSetUcRegistersIndirect", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(49, "i1jyy49AjXU", "libSceAgc.prx", "AgcDcbWriteData", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(50, "j3EtxFkSIhQ", "libSceAgc.prx", "AgcAcbDispatchIndirect", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(51, "k3GhuSNmBLU", "libSceAgc.prx", "AgcCbDispatch", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(52, "l4fM9K-Lyks", "libSceAgc.prx", "AgcDcbSetIndexBuffer", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(53, "n2fD4A+pb+g", "libSceAgc.prx", "AgcCbSetShRegisterRangeDirect", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(54, "qj7QZpgr9Uw", "libSceAgc.prx", "AgcDcbContextStateOp", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(55, "qzMN2XKGA4k", "libSceAgc.prx", "AgcAcbCopyData", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(56, "t1vNu082-jM", "libSceAgc.prx", "AgcDcbDrawIndexIndirect", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(57, "t7PlZ9nt5Lc", "libSceAgc.prx", "AgcCbNopGetSize", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(58, "tSBxhAPyytQ", "libSceAgc.prx", "AgcDcbSetNumInstances", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(59, "u2T2DiA5hRI", "libSceAgc.prx", "AgcDcbStallCommandBufferParser", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(60, "vRoArM9zaIk", "libSceAgc.prx", "AgcSetUcRegIndirectPatchAddRegisters", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(61, "vcmNN+AAXnY", "libSceAgc.prx", "AgcSetCxRegIndirectPatchSetAddress", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(62, "vuSXe69VILM", "libSceAgc.prx", "AgcDcbGetLodStats", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(63, "wRbq6ZjNop4", "libSceAgc.prx", "AgcGetRegisterDefaults2Internal", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(64, "wr23dPKyWc0", "libSceAgc.prx", "AgcCbReleaseMem", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(65, "z2duB-hHQSM", "libSceAgc.prx", "AgcSetShRegIndirectPatchAddRegisters", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(66, "AhGvpITrf4M", "libSceAgcDriver.prx", "AgcDriverSubmitDcb", KYTY_GPU_BINDING_KYTY_VERIFIED)
+-KYTY_GPU_NID(67, "DL2RXaXOy88", "libSceAgcDriver.prx", "BridgeAgcDriverDeleteEqEvent", KYTY_GPU_BINDING_BRIDGE)
+-KYTY_GPU_NID(68, "UglJIZjGssM", "libSceAgcDriver.prx", "AgcDriverSubmitDcb", KYTY_GPU_BINDING_KYTY_VERIFIED)
+-KYTY_GPU_NID(69, "W5z4eZrjEas", "libSceAgcDriver.prx", "AgcDriverRegisterResource", KYTY_GPU_BINDING_KYTY_VERIFIED)
+-KYTY_GPU_NID(70, "X-Nm5KLREeg", "libSceAgcDriver.prx", "AgcDriverRegisterOwner", KYTY_GPU_BINDING_KYTY_VERIFIED)
+-KYTY_GPU_NID(71, "gSRnr79F8tQ", "libSceAgcDriver.prx", "AgcDriverSubmitAcb", KYTY_GPU_BINDING_KYTY_VERIFIED)
+-KYTY_GPU_NID(72, "w2rJhmD+dsE", "libSceAgcDriver.prx", "BridgeAgcDriverAddEqEvent", KYTY_GPU_BINDING_BRIDGE)
+-KYTY_GPU_NID(73, "1FZBKy8HeNU", "libSceVideoOut.prx", "VideoOutGetVblankStatus", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(74, "DYhhWbJSeRg", "libSceVideoOut.prx", "VideoOutColorSettingsSetGamma", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(75, "HXzjK9yI30k", "libSceVideoOut.prx", "BridgeVideoOutAddFlipEvent", KYTY_GPU_BINDING_BRIDGE)
+-KYTY_GPU_NID(76, "HuViW4HnrOw", "libSceVideoOut.prx", "VideoOutSubmitChangeBufferAttribute2", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(77, "PjS5uASwcV8", "libSceVideoOut.prx", "VideoOutSetBufferAttribute2", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(78, "Up36PTk687E", "libSceVideoOut.prx", "VideoOutOpen", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(79, "pv9CI5VC+R0", "libSceVideoOut.prx", "VideoOutAdjustColor", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(80, "rKBUtgRrtbk", "libSceVideoOut.prx", "VideoOutRegisterBuffers2", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(81, "uquVH4-Du78", "libSceVideoOut.prx", "VideoOutClose", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(82, "utPrVdxio-8", "libSceVideoOut.prx", "VideoOutGetOutputStatus", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(83, "zgXifHT9ErY", "libSceVideoOut.prx", "VideoOutIsFlipPending", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(84, "4h6F1LLbTiw", "libkernel.prx", "KernelMapFlexibleMemory", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(85, "B+vc2AO2Zrc", "libkernel.prx", "KernelAllocateMainDirectMemory", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(86, "BHouLQzh0X0", "libkernel.prx", "KernelDirectMemoryQuery", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(87, "BQQniolj9tQ", "libkernel.prx", "KernelMapDirectMemory2", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(88, "DGMG3JshrZU", "libkernel.prx", "KernelSetVirtualRangeName", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(89, "L-Q3LEjIbgA", "libkernel.prx", "KernelMapDirectMemory", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(90, "MBuItvba6z8", "libkernel.prx", "KernelReleaseDirectMemory", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(91, "NcaWUxfMNIQ", "libkernel.prx", "KernelMapNamedDirectMemory", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(92, "aNz11fnnzi4", "libkernel.prx", "KernelAvailableFlexibleMemorySize", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(93, "cQke9UuBQOk", "libkernel.prx", "KernelMunmap", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(94, "mL8NDH86iQI", "libkernel.prx", "KernelMapNamedFlexibleMemory", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(95, "mkgXxsoxWHg", "libkernel.prx", "KernelClearVirtualRangeName", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(96, "n1-v6FgU7MQ", "libkernel.prx", "KernelConfiguredFlexibleMemorySize", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(97, "pO96TwzOm5E", "libkernel.prx", "KernelGetDirectMemorySize", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(98, "rTXw65xmLIA", "libkernel.prx", "KernelAllocateDirectMemory", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(99, "rVjRvHJ0X6c", "libkernel.prx", "KernelVirtualQuery", KYTY_GPU_BINDING_KYTY)
+-KYTY_GPU_NID(100, "vSMAm3cxYTY", "libkernel.prx", "KernelMprotect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(25, "NKIzURsgV7I", "libSceAgc.prx", "AgcGetGsOversubscription", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(26, "Qrj4c+61z4A", "libSceAgc.prx", "AgcSetShRegIndirectPatchSetAddress", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(27, "RmaJwLtc8rY", "libSceAgc.prx", "AgcDcbSetBaseIndirectArgs", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(28, "T6xuVw0KUJo", "libSceAgc.prx", "AgcDebugRaiseException", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(29, "TRO721eVt4g", "libSceAgc.prx", "AgcDcbResetQueue", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(30, "UZbQjYAwwXM", "libSceAgc.prx", "AgcCbSetShRegistersDirect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(31, "V++UgBtQhn0", "libSceAgc.prx", "AgcGetDataPacketPayloadAddress", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(32, "VEGu4dixjUg", "libSceAgc.prx", "AgcDcbJumpGetSize", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(33, "VmW0Tdpy420", "libSceAgc.prx", "AgcDcbWaitRegMem", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(34, "WmAc2MEj6Io", "libSceAgc.prx", "AgcDcbDmaData", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(35, "YUeqkyT7mEQ", "libSceAgc.prx", "AgcDcbSetFlip", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(36, "Yw0jKSqop+E", "libSceAgc.prx", "AgcDcbDrawIndexAuto", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(37, "ZvwO9euwYzc", "libSceAgc.prx", "AgcDcbSetCxRegistersIndirect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(38, "aJf+j5yntiU", "libSceAgc.prx", "AgcDcbEventWrite", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(39, "bxGoVxpdSPQ", "libSceAgc.prx", "AgcCbSetShRegisterRangeDirectGetSize", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(40, "cFazmnXpJOE", "libSceAgc.prx", "AgcAcbEventWrite", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(41, "cpCILPya5Zk", "libSceAgc.prx", "AgcAcbPushMarker", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(42, "d-6uF9sZDIU", "libSceAgc.prx", "AgcSetCxRegIndirectPatchAddRegisters", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(43, "dbOlWdppb4o", "libSceAgc.prx", "AgcCreateInterpolantMapping2", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(44, "e1DFTg+Sd8U", "libSceAgc.prx", "AgcAcbJump", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(45, "eZ4+17OQz4Q", "libSceAgc.prx", "AgcAcbWriteData", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(46, "ebixW91gpPw", "libSceAgc.prx", "AgcAcbSetFlip", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(47, "f3dg2CSgRKY", "libSceAgc.prx", "AgcCreateShader", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(48, "fPSCdQxgpSw", "libSceAgc.prx", "AgcWriteDataPatchSetAddressOrOffset", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(49, "h9z6+0hEydk", "libSceAgc.prx", "AgcSuspendPoint", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(50, "htn36gPnBk4", "libSceAgc.prx", "AgcAcbWaitRegMem", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(51, "hvUfkUIQcOE", "libSceAgc.prx", "AgcDcbSetUcRegistersIndirect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(52, "i1jyy49AjXU", "libSceAgc.prx", "AgcDcbWriteData", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(53, "j3EtxFkSIhQ", "libSceAgc.prx", "AgcAcbDispatchIndirect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(54, "k3GhuSNmBLU", "libSceAgc.prx", "AgcCbDispatch", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(55, "l4fM9K-Lyks", "libSceAgc.prx", "AgcDcbSetIndexBuffer", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(56, "n2fD4A+pb+g", "libSceAgc.prx", "AgcCbSetShRegisterRangeDirect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(57, "q88lQ+GP5Yk", "libSceAgc.prx", "AgcDcbDrawIndex", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(58, "qj7QZpgr9Uw", "libSceAgc.prx", "AgcDcbContextStateOp", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(59, "t1vNu082-jM", "libSceAgc.prx", "AgcDcbDrawIndexIndirect", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(60, "t7PlZ9nt5Lc", "libSceAgc.prx", "AgcCbNopGetSize", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(61, "tSBxhAPyytQ", "libSceAgc.prx", "AgcDcbSetNumInstances", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(62, "u2T2DiA5hRI", "libSceAgc.prx", "AgcDcbStallCommandBufferParser", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(63, "vRoArM9zaIk", "libSceAgc.prx", "AgcSetUcRegIndirectPatchAddRegisters", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(64, "vcmNN+AAXnY", "libSceAgc.prx", "AgcSetCxRegIndirectPatchSetAddress", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(65, "wRbq6ZjNop4", "libSceAgc.prx", "AgcGetRegisterDefaults2Internal", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(66, "wr23dPKyWc0", "libSceAgc.prx", "AgcCbReleaseMem", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(67, "xSAR0LTcRKM", "libSceAgc.prx", "AgcDcbJump", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(68, "ypVBz4uPKcQ", "libSceAgc.prx", "AgcDcbDrawIndexIndirectMulti", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(69, "z2duB-hHQSM", "libSceAgc.prx", "AgcSetShRegIndirectPatchAddRegisters", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(70, "AhGvpITrf4M", "libSceAgcDriver.prx", "AgcDriverSubmitDcb", KYTY_GPU_BINDING_KYTY_VERIFIED)
++KYTY_GPU_NID(71, "DL2RXaXOy88", "libSceAgcDriver.prx", "BridgeAgcDriverDeleteEqEvent", KYTY_GPU_BINDING_BRIDGE)
++KYTY_GPU_NID(72, "MM4IZSEYytQ", "libSceAgcDriver.prx", "AgcDriverSetHsOffchipParam", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(73, "UglJIZjGssM", "libSceAgcDriver.prx", "AgcDriverSubmitDcb", KYTY_GPU_BINDING_KYTY_VERIFIED)
++KYTY_GPU_NID(74, "W5z4eZrjEas", "libSceAgcDriver.prx", "AgcDriverRegisterResource", KYTY_GPU_BINDING_KYTY_VERIFIED)
++KYTY_GPU_NID(75, "X-Nm5KLREeg", "libSceAgcDriver.prx", "AgcDriverRegisterOwner", KYTY_GPU_BINDING_KYTY_VERIFIED)
++KYTY_GPU_NID(76, "XlNp7jzGiPo", "libSceAgcDriver.prx", "AgcDriverSetTFRing", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(77, "gSRnr79F8tQ", "libSceAgcDriver.prx", "AgcDriverSubmitAcb", KYTY_GPU_BINDING_KYTY_VERIFIED)
++KYTY_GPU_NID(78, "w2rJhmD+dsE", "libSceAgcDriver.prx", "BridgeAgcDriverAddEqEvent", KYTY_GPU_BINDING_BRIDGE)
++KYTY_GPU_NID(79, "5tRaBjtdTzY", "libSceVideoOut.prx", "VideoOutVrrPegToFixedRate", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(80, "CBiu4mCE1DA", "libSceVideoOut.prx", "VideoOutSetFlipRate", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(81, "DYhhWbJSeRg", "libSceVideoOut.prx", "VideoOutColorSettingsSetGamma", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(82, "N5KDtkIjjJ4", "libSceVideoOut.prx", "VideoOutUnregisterBuffers", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(83, "Nv8c-Kb+DUM", "libSceVideoOut.prx", "VideoOutIsOutputSupported", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(84, "PjS5uASwcV8", "libSceVideoOut.prx", "VideoOutSetBufferAttribute2", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(85, "SbU3dwp80lQ", "libSceVideoOut.prx", "VideoOutGetFlipStatus", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(86, "T4ucGB8CsnM", "libSceVideoOut.prx", "VideoOutVrrUnpegFromFixedRate", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(87, "U46NwOiJpys", "libSceVideoOut.prx", "VideoOutSubmitFlip", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(88, "Up36PTk687E", "libSceVideoOut.prx", "VideoOutOpen", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(89, "gWT7X8H0bYs", "libSceVideoOut.prx", "VideoOutVrrStatus_gWT7X8H0bYs", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(90, "kP2L8t3j-aM", "libSceVideoOut.prx", "VideoOutVrrStatus_kP2L8t3j_aM", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(91, "pv9CI5VC+R0", "libSceVideoOut.prx", "VideoOutAdjustColor", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(92, "rKBUtgRrtbk", "libSceVideoOut.prx", "VideoOutRegisterBuffers2", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(93, "utPrVdxio-8", "libSceVideoOut.prx", "VideoOutGetOutputStatus", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(94, "w0hLuNarQxY", "libSceVideoOut.prx", "VideoOutConfigureOutput", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(95, "zgXifHT9ErY", "libSceVideoOut.prx", "VideoOutIsFlipPending", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(96, "B+vc2AO2Zrc", "libkernel.prx", "KernelAllocateMainDirectMemory", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(97, "L-Q3LEjIbgA", "libkernel.prx", "KernelMapDirectMemory", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(98, "MBuItvba6z8", "libkernel.prx", "KernelReleaseDirectMemory", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(99, "NcaWUxfMNIQ", "libkernel.prx", "KernelMapNamedDirectMemory", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(100, "cQke9UuBQOk", "libkernel.prx", "KernelMunmap", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(101, "hwVSPCmp5tM", "libkernel.prx", "KernelCheckedReleaseDirectMemory", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(102, "kBJzF8x4SyE", "libkernel.prx", "KernelBatchMap2", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(103, "n1-v6FgU7MQ", "libkernel.prx", "KernelConfiguredFlexibleMemorySize", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(104, "pO96TwzOm5E", "libkernel.prx", "KernelGetDirectMemorySize", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(105, "rTXw65xmLIA", "libkernel.prx", "KernelAllocateDirectMemory", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(106, "rVjRvHJ0X6c", "libkernel.prx", "KernelVirtualQuery", KYTY_GPU_BINDING_KYTY)
++KYTY_GPU_NID(107, "vSMAm3cxYTY", "libkernel.prx", "KernelMprotect", KYTY_GPU_BINDING_KYTY)
+diff --git a/src/hybrid/kyty_gpu.def b/src/hybrid/kyty_gpu.def
+index e1004665..1b52ec09 100644
+--- a/src/hybrid/kyty_gpu.def
++++ b/src/hybrid/kyty_gpu.def
+@@ -6,7 +6,7 @@ EXPORTS
+     "-KRzWekV120"=kyty_gpu_nid_2
+     "-RnpfpxIhec"=kyty_gpu_nid_3
+     "0fWWK5uG9rQ"=kyty_gpu_nid_4
+-    "1rZSWUv1IRc"=kyty_gpu_nid_5
++    "1q1titRBL6o"=kyty_gpu_nid_5
+     "23LRUSvYu1M"=kyty_gpu_nid_6
+     "2JtWUUiYBXs"=kyty_gpu_nid_7
+     "3KDcnM3lrcU"=kyty_gpu_nid_8
+@@ -14,91 +14,98 @@ EXPORTS
+     "6lNcCp+fxi4"=kyty_gpu_nid_10
+     "6mFxkVqdmbQ"=kyty_gpu_nid_11
+     "8N2tmT3jmC8"=kyty_gpu_nid_12
+-    "Abendgtz+3o"=kyty_gpu_nid_13
+-    "B+aG9DUnTKA"=kyty_gpu_nid_14
+-    "BfBDZGbti7A"=kyty_gpu_nid_15
+-    "CtB+A9-VxO0"=kyty_gpu_nid_16
+-    "D9sr1xGUriE"=kyty_gpu_nid_17
+-    "DwICrVxerkY"=kyty_gpu_nid_18
+-    "H7uZqCoNuWk"=kyty_gpu_nid_19
+-    "HV4j+E0MBHE"=kyty_gpu_nid_20
+-    "JrtiDtKeS38"=kyty_gpu_nid_21
++    "AAeX-U5-P3M"=kyty_gpu_nid_13
++    "Abendgtz+3o"=kyty_gpu_nid_14
++    "BIPexNBSGog"=kyty_gpu_nid_15
++    "BfBDZGbti7A"=kyty_gpu_nid_16
++    "CtB+A9-VxO0"=kyty_gpu_nid_17
++    "D9sr1xGUriE"=kyty_gpu_nid_18
++    "DwICrVxerkY"=kyty_gpu_nid_19
++    "GPbUp9jXQa8"=kyty_gpu_nid_20
++    "H7uZqCoNuWk"=kyty_gpu_nid_21
+     "KT-hTp-Ch14"=kyty_gpu_nid_22
+     "LtTouSCZjHM"=kyty_gpu_nid_23
+     "MWiElSNE8j8"=kyty_gpu_nid_24
+-    "Qrj4c+61z4A"=kyty_gpu_nid_25
+-    "RmaJwLtc8rY"=kyty_gpu_nid_26
+-    "T6xuVw0KUJo"=kyty_gpu_nid_27
+-    "TRO721eVt4g"=kyty_gpu_nid_28
+-    "UZbQjYAwwXM"=kyty_gpu_nid_29
+-    "V++UgBtQhn0"=kyty_gpu_nid_30
+-    "VmW0Tdpy420"=kyty_gpu_nid_31
+-    "WmAc2MEj6Io"=kyty_gpu_nid_32
+-    "YUeqkyT7mEQ"=kyty_gpu_nid_33
+-    "Yw0jKSqop+E"=kyty_gpu_nid_34
+-    "ZvwO9euwYzc"=kyty_gpu_nid_35
+-    "aJf+j5yntiU"=kyty_gpu_nid_36
+-    "bxGoVxpdSPQ"=kyty_gpu_nid_37
+-    "cFazmnXpJOE"=kyty_gpu_nid_38
+-    "cpCILPya5Zk"=kyty_gpu_nid_39
+-    "d-6uF9sZDIU"=kyty_gpu_nid_40
+-    "dolOmWH+huQ"=kyty_gpu_nid_41
+-    "eZ4+17OQz4Q"=kyty_gpu_nid_42
+-    "f3dg2CSgRKY"=kyty_gpu_nid_43
+-    "fPSCdQxgpSw"=kyty_gpu_nid_44
+-    "fd5Bp5tGTgo"=kyty_gpu_nid_45
+-    "h9z6+0hEydk"=kyty_gpu_nid_46
+-    "htn36gPnBk4"=kyty_gpu_nid_47
+-    "hvUfkUIQcOE"=kyty_gpu_nid_48
+-    "i1jyy49AjXU"=kyty_gpu_nid_49
+-    "j3EtxFkSIhQ"=kyty_gpu_nid_50
+-    "k3GhuSNmBLU"=kyty_gpu_nid_51
+-    "l4fM9K-Lyks"=kyty_gpu_nid_52
+-    "n2fD4A+pb+g"=kyty_gpu_nid_53
+-    "qj7QZpgr9Uw"=kyty_gpu_nid_54
+-    "qzMN2XKGA4k"=kyty_gpu_nid_55
+-    "t1vNu082-jM"=kyty_gpu_nid_56
+-    "t7PlZ9nt5Lc"=kyty_gpu_nid_57
+-    "tSBxhAPyytQ"=kyty_gpu_nid_58
+-    "u2T2DiA5hRI"=kyty_gpu_nid_59
+-    "vRoArM9zaIk"=kyty_gpu_nid_60
+-    "vcmNN+AAXnY"=kyty_gpu_nid_61
+-    "vuSXe69VILM"=kyty_gpu_nid_62
+-    "wRbq6ZjNop4"=kyty_gpu_nid_63
+-    "wr23dPKyWc0"=kyty_gpu_nid_64
+-    "z2duB-hHQSM"=kyty_gpu_nid_65
+-    "AhGvpITrf4M"=kyty_gpu_nid_66
+-    "DL2RXaXOy88"=kyty_gpu_nid_67
+-    "UglJIZjGssM"=kyty_gpu_nid_68
+-    "W5z4eZrjEas"=kyty_gpu_nid_69
+-    "X-Nm5KLREeg"=kyty_gpu_nid_70
+-    "gSRnr79F8tQ"=kyty_gpu_nid_71
+-    "w2rJhmD+dsE"=kyty_gpu_nid_72
+-    "1FZBKy8HeNU"=kyty_gpu_nid_73
+-    "DYhhWbJSeRg"=kyty_gpu_nid_74
+-    "HXzjK9yI30k"=kyty_gpu_nid_75
+-    "HuViW4HnrOw"=kyty_gpu_nid_76
+-    "PjS5uASwcV8"=kyty_gpu_nid_77
+-    "Up36PTk687E"=kyty_gpu_nid_78
+-    "pv9CI5VC+R0"=kyty_gpu_nid_79
+-    "rKBUtgRrtbk"=kyty_gpu_nid_80
+-    "uquVH4-Du78"=kyty_gpu_nid_81
+-    "utPrVdxio-8"=kyty_gpu_nid_82
+-    "zgXifHT9ErY"=kyty_gpu_nid_83
+-    "4h6F1LLbTiw"=kyty_gpu_nid_84
+-    "B+vc2AO2Zrc"=kyty_gpu_nid_85
+-    "BHouLQzh0X0"=kyty_gpu_nid_86
+-    "BQQniolj9tQ"=kyty_gpu_nid_87
+-    "DGMG3JshrZU"=kyty_gpu_nid_88
+-    "L-Q3LEjIbgA"=kyty_gpu_nid_89
+-    "MBuItvba6z8"=kyty_gpu_nid_90
+-    "NcaWUxfMNIQ"=kyty_gpu_nid_91
+-    "aNz11fnnzi4"=kyty_gpu_nid_92
+-    "cQke9UuBQOk"=kyty_gpu_nid_93
+-    "mL8NDH86iQI"=kyty_gpu_nid_94
+-    "mkgXxsoxWHg"=kyty_gpu_nid_95
+-    "n1-v6FgU7MQ"=kyty_gpu_nid_96
+-    "pO96TwzOm5E"=kyty_gpu_nid_97
+-    "rTXw65xmLIA"=kyty_gpu_nid_98
+-    "rVjRvHJ0X6c"=kyty_gpu_nid_99
+-    "vSMAm3cxYTY"=kyty_gpu_nid_100
++    "NKIzURsgV7I"=kyty_gpu_nid_25
++    "Qrj4c+61z4A"=kyty_gpu_nid_26
++    "RmaJwLtc8rY"=kyty_gpu_nid_27
++    "T6xuVw0KUJo"=kyty_gpu_nid_28
++    "TRO721eVt4g"=kyty_gpu_nid_29
++    "UZbQjYAwwXM"=kyty_gpu_nid_30
++    "V++UgBtQhn0"=kyty_gpu_nid_31
++    "VEGu4dixjUg"=kyty_gpu_nid_32
++    "VmW0Tdpy420"=kyty_gpu_nid_33
++    "WmAc2MEj6Io"=kyty_gpu_nid_34
++    "YUeqkyT7mEQ"=kyty_gpu_nid_35
++    "Yw0jKSqop+E"=kyty_gpu_nid_36
++    "ZvwO9euwYzc"=kyty_gpu_nid_37
++    "aJf+j5yntiU"=kyty_gpu_nid_38
++    "bxGoVxpdSPQ"=kyty_gpu_nid_39
++    "cFazmnXpJOE"=kyty_gpu_nid_40
++    "cpCILPya5Zk"=kyty_gpu_nid_41
++    "d-6uF9sZDIU"=kyty_gpu_nid_42
++    "dbOlWdppb4o"=kyty_gpu_nid_43
++    "e1DFTg+Sd8U"=kyty_gpu_nid_44
++    "eZ4+17OQz4Q"=kyty_gpu_nid_45
++    "ebixW91gpPw"=kyty_gpu_nid_46
++    "f3dg2CSgRKY"=kyty_gpu_nid_47
++    "fPSCdQxgpSw"=kyty_gpu_nid_48
++    "h9z6+0hEydk"=kyty_gpu_nid_49
++    "htn36gPnBk4"=kyty_gpu_nid_50
++    "hvUfkUIQcOE"=kyty_gpu_nid_51
++    "i1jyy49AjXU"=kyty_gpu_nid_52
++    "j3EtxFkSIhQ"=kyty_gpu_nid_53
++    "k3GhuSNmBLU"=kyty_gpu_nid_54
++    "l4fM9K-Lyks"=kyty_gpu_nid_55
++    "n2fD4A+pb+g"=kyty_gpu_nid_56
++    "q88lQ+GP5Yk"=kyty_gpu_nid_57
++    "qj7QZpgr9Uw"=kyty_gpu_nid_58
++    "t1vNu082-jM"=kyty_gpu_nid_59
++    "t7PlZ9nt5Lc"=kyty_gpu_nid_60
++    "tSBxhAPyytQ"=kyty_gpu_nid_61
++    "u2T2DiA5hRI"=kyty_gpu_nid_62
++    "vRoArM9zaIk"=kyty_gpu_nid_63
++    "vcmNN+AAXnY"=kyty_gpu_nid_64
++    "wRbq6ZjNop4"=kyty_gpu_nid_65
++    "wr23dPKyWc0"=kyty_gpu_nid_66
++    "xSAR0LTcRKM"=kyty_gpu_nid_67
++    "ypVBz4uPKcQ"=kyty_gpu_nid_68
++    "z2duB-hHQSM"=kyty_gpu_nid_69
++    "AhGvpITrf4M"=kyty_gpu_nid_70
++    "DL2RXaXOy88"=kyty_gpu_nid_71
++    "MM4IZSEYytQ"=kyty_gpu_nid_72
++    "UglJIZjGssM"=kyty_gpu_nid_73
++    "W5z4eZrjEas"=kyty_gpu_nid_74
++    "X-Nm5KLREeg"=kyty_gpu_nid_75
++    "XlNp7jzGiPo"=kyty_gpu_nid_76
++    "gSRnr79F8tQ"=kyty_gpu_nid_77
++    "w2rJhmD+dsE"=kyty_gpu_nid_78
++    "5tRaBjtdTzY"=kyty_gpu_nid_79
++    "CBiu4mCE1DA"=kyty_gpu_nid_80
++    "DYhhWbJSeRg"=kyty_gpu_nid_81
++    "N5KDtkIjjJ4"=kyty_gpu_nid_82
++    "Nv8c-Kb+DUM"=kyty_gpu_nid_83
++    "PjS5uASwcV8"=kyty_gpu_nid_84
++    "SbU3dwp80lQ"=kyty_gpu_nid_85
++    "T4ucGB8CsnM"=kyty_gpu_nid_86
++    "U46NwOiJpys"=kyty_gpu_nid_87
++    "Up36PTk687E"=kyty_gpu_nid_88
++    "gWT7X8H0bYs"=kyty_gpu_nid_89
++    "kP2L8t3j-aM"=kyty_gpu_nid_90
++    "pv9CI5VC+R0"=kyty_gpu_nid_91
++    "rKBUtgRrtbk"=kyty_gpu_nid_92
++    "utPrVdxio-8"=kyty_gpu_nid_93
++    "w0hLuNarQxY"=kyty_gpu_nid_94
++    "zgXifHT9ErY"=kyty_gpu_nid_95
++    "B+vc2AO2Zrc"=kyty_gpu_nid_96
++    "L-Q3LEjIbgA"=kyty_gpu_nid_97
++    "MBuItvba6z8"=kyty_gpu_nid_98
++    "NcaWUxfMNIQ"=kyty_gpu_nid_99
++    "cQke9UuBQOk"=kyty_gpu_nid_100
++    "hwVSPCmp5tM"=kyty_gpu_nid_101
++    "kBJzF8x4SyE"=kyty_gpu_nid_102
++    "n1-v6FgU7MQ"=kyty_gpu_nid_103
++    "pO96TwzOm5E"=kyty_gpu_nid_104
++    "rTXw65xmLIA"=kyty_gpu_nid_105
++    "rVjRvHJ0X6c"=kyty_gpu_nid_106
++    "vSMAm3cxYTY"=kyty_gpu_nid_107
+diff --git a/src/libs/agc.cpp b/src/libs/agc.cpp
+index cfbf72df..41a9c465 100644
+--- a/src/libs/agc.cpp
++++ b/src/libs/agc.cpp
+@@ -77,7 +77,8 @@ static void AgcTrace(const char* format, const Args&... args) {
+ 
+ void Initialize() {
+ 	// Some games lock up if this is not called first
+-	if (Config::RenderDocEnabled()) {
++	// KYTY_RENDERDOC_FLIP=<n>: capture guest flips n..n+1 (start the game under renderdoccmd).
++	if (Config::RenderDocEnabled() || std::getenv("KYTY_RENDERDOC_FLIP") != nullptr) {
+ 		RenderDocInit();
+ 	}
+ 
+@@ -553,6 +554,40 @@ void* KYTY_SYSV_ABI AgcGetRegisterDefaults2Internal(uint32_t ver) {
+ 	return get_internal_register_defaults(ver);
+ }
+ 
++// Yotei 02.002.000 calls it as (dest, first_word, end_word, ver): wrapper 0x1736980 checks
++// first < end <= 0x400; call sites 0x1728e06/0x172c46d pass (dest, 0, 0x400, [global]) and their
++// fallback (0x1728e0d) fills 0x400 dwords, so the state is 1024 context-register words.
++int KYTY_SYSV_ABI AgcGetDefaultCxStateFlat(void* destination, uint32_t first, uint32_t end, uint32_t ver) {
++	PRINT_NAME();
++	LOGF("\t first = %u, end = %u, ver = %u\n", first, end, ver);
++
++	if (destination == nullptr) {
++		return static_cast<int>(0x80890001u);
++	}
++
++	// AnyPS5 libSceAgc/Command: later public v8 banks override earlier offsets.
++	static const auto state = [] {
++		std::array<uint32_t, 0x400> words {};
++		const auto apply = [&words](const auto& regs) {
++			for (const auto& reg: regs) {
++				if (reg.offset < words.size()) {
++					words[reg.offset] = reg.value;
++				}
++			}
++		};
++		apply(g_agc_public_reg_defaults_v8_tbl0_regs);
++		apply(g_agc_public_reg_defaults_v8_tbl1_regs);
++		apply(g_agc_public_reg_defaults_v8_tbl2_regs);
++		return words;
++	}();
++	if (first >= end || end > state.size()) {
++		return static_cast<int>(0x8a6c0044u); // same error the game's wrapper returns
++	}
++	// shortcut: dest is indexed from first (all known Yotei calls pass first = 0); verify if a call with first > 0 appears
++	std::memcpy(destination, state.data() + first, (end - first) * sizeof(uint32_t));
++	return OK;
++}
++
+ static void dbg_dump_shader(const Shader* h) {
+ 	if (!Config::GraphicsDebugDumpEnabled()) {
+ 		return;
+@@ -2295,6 +2330,12 @@ uint32_t* KYTY_SYSV_ABI AgcDcbResetQueue(CommandBuffer* buf, uint32_t op, uint32
+ 	return cmd;
+ }
+ 
++uint32_t* KYTY_SYSV_ABI AgcAcbWaitUntilSafeForRendering(CommandBuffer* buf,
++                                                        uint32_t       video_out_handle,
++                                                        uint32_t       display_buffer_index) {
++	return AgcDcbWaitUntilSafeForRendering(buf, video_out_handle, display_buffer_index);
++}
++
+ uint32_t* KYTY_SYSV_ABI AgcDcbWaitUntilSafeForRendering(CommandBuffer* buf,
+                                                         uint32_t       video_out_handle,
+                                                         uint32_t       display_buffer_index) {
+@@ -4220,6 +4261,12 @@ uint32_t* KYTY_SYSV_ABI AgcAcbPopMarker(CommandBuffer* buf) {
+ 	return AgcDcbPopMarker(buf);
+ }
+ 
++uint32_t* KYTY_SYSV_ABI AgcAcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
++                                      int32_t display_buffer_index, uint32_t flip_mode,
++                                      int64_t flip_arg) {
++	return AgcDcbSetFlip(buf, video_out_handle, display_buffer_index, flip_mode, flip_arg);
++}
++
+ uint32_t* KYTY_SYSV_ABI AgcDcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
+                                       int32_t display_buffer_index, uint32_t flip_mode,
+                                       int64_t flip_arg) {
+diff --git a/src/libs/agc.h b/src/libs/agc.h
+index ac4337c9..7585bfed 100644
+--- a/src/libs/agc.h
++++ b/src/libs/agc.h
+@@ -39,6 +39,7 @@ struct Label;
+ int KYTY_SYSV_ABI   AgcInit(uint32_t* state, uint32_t ver);
+ void* KYTY_SYSV_ABI AgcGetRegisterDefaults2(uint32_t ver);
+ void* KYTY_SYSV_ABI AgcGetRegisterDefaults2Internal(uint32_t ver);
++int KYTY_SYSV_ABI AgcGetDefaultCxStateFlat(void* destination, uint32_t first, uint32_t end, uint32_t ver);
+ int KYTY_SYSV_ABI   AgcCreateShader(Shader** dst, void* header, const volatile void* code);
+ int KYTY_SYSV_ABI   AgcGetFusedShaderSize(SizeAlign* dst, const Shader* front,
+                                                  const Shader* back);
+@@ -123,6 +124,9 @@ uint32_t KYTY_SYSV_ABI  AgcCbQueueEndOfPipeActionGetSize();
+ int KYTY_SYSV_ABI       AgcDebugRaiseException(uint32_t exception_id);
+ uint32_t* KYTY_SYSV_ABI AgcAcbResetQueue(CommandBuffer* buf, uint32_t op);
+ uint32_t* KYTY_SYSV_ABI AgcDcbResetQueue(CommandBuffer* buf, uint32_t op, uint32_t state);
++uint32_t* KYTY_SYSV_ABI AgcAcbWaitUntilSafeForRendering(CommandBuffer* buf,
++                                                        uint32_t       video_out_handle,
++                                                        uint32_t       display_buffer_index);
+ uint32_t* KYTY_SYSV_ABI AgcDcbWaitUntilSafeForRendering(CommandBuffer* buf,
+                                                         uint32_t       video_out_handle,
+                                                         uint32_t       display_buffer_index);
+@@ -300,6 +304,9 @@ int KYTY_SYSV_ABI AgcWaitRegMemPatchReference(uint32_t* cmd, uint64_t reference)
+ int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchAddress(uint32_t* cmd, const volatile Label* address);
+ int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchData(uint32_t* cmd, uint64_t data);
+ 
++uint32_t* KYTY_SYSV_ABI AgcAcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
++                                      int32_t display_buffer_index, uint32_t flip_mode,
++                                      int64_t flip_arg);
+ uint32_t* KYTY_SYSV_ABI AgcDcbSetFlip(CommandBuffer* buf, uint32_t video_out_handle,
+                                       int32_t display_buffer_index, uint32_t flip_mode,
+                                       int64_t flip_arg);
+diff --git a/src/libs/libAgcDriver.cpp b/src/libs/libAgcDriver.cpp
+index 02b40351..762ce9bf 100644
+--- a/src/libs/libAgcDriver.cpp
++++ b/src/libs/libAgcDriver.cpp
+@@ -17,6 +17,7 @@ LIB_DEFINE(InitAgcDriver_1) {
+ 	LIB_FUNC("23LRUSvYu1M", Gen5::AgcInit);
+ 	LIB_FUNC("2JtWUUiYBXs", Gen5::AgcGetRegisterDefaults2);
+ 	LIB_FUNC("wRbq6ZjNop4", Gen5::AgcGetRegisterDefaults2Internal);
++	LIB_FUNC("AAeX-U5-P3M", Gen5::AgcGetDefaultCxStateFlat);
+ 	LIB_FUNC("f3dg2CSgRKY", Gen5::AgcCreateShader);
+ 	LIB_FUNC("dolOmWH+huQ", Gen5::AgcGetFusedShaderSize);
+ 	LIB_FUNC("fd5Bp5tGTgo", Gen5::AgcFuseShaderHalves_0200);
+@@ -88,6 +89,7 @@ LIB_DEFINE(InitAgcDriver_1) {
+ 	LIB_FUNC("cpCILPya5Zk", Gen5::AgcAcbPushMarker);
+ 	LIB_FUNC("6mFxkVqdmbQ", Gen5::AgcAcbPopMarker);
+ 	LIB_FUNC("TRO721eVt4g", Gen5::AgcDcbResetQueue);
++	LIB_FUNC("GPbUp9jXQa8", Gen5::AgcAcbWaitUntilSafeForRendering);
+ 	LIB_FUNC("MWiElSNE8j8", Gen5::AgcDcbWaitUntilSafeForRendering);
+ 	LIB_FUNC("LFSPFmGc9Hg", Gen5::AgcDcbSetWorkloadsActive);
+ 	LIB_FUNC("hEK26Wdny6s", Gen5::AgcDcbSetWorkloadComplete);
+@@ -162,6 +164,7 @@ LIB_DEFINE(InitAgcDriver_1) {
+ 	LIB_FUNC("3ZWa3AoyWZQ", Gen5::AgcCondExecPatchSetCommandAddress); // sceAgcAsyncCondExecPatchSetCommandAddress
+ 	LIB_FUNC("ziVA3whp3p4", Gen5::AgcRewindPatchSetRewindState);
+ 	LIB_FUNC("eWaWyFegzgQ", Gen5::AgcRewindPatchSetRewindState);      // sceAgcAsyncRewindPatchSetRewindState
++	LIB_FUNC("ebixW91gpPw", Gen5::AgcAcbSetFlip);
+ 	LIB_FUNC("YUeqkyT7mEQ", Gen5::AgcDcbSetFlip);
+ }
+ 
+diff --git a/tools/hybrid/build_kyty_gpu.py b/tools/hybrid/build_kyty_gpu.py
+index 1b032f91..9712a003 100644
+--- a/tools/hybrid/build_kyty_gpu.py
++++ b/tools/hybrid/build_kyty_gpu.py
+@@ -8,17 +8,19 @@ build directory is only read. Runs inside the Visual Studio x64 environment (vcv
+ Usage: python tools/hybrid/build_kyty_gpu.py <kyty build dir> <out dir>
+ """
+ 
++import os
+ import pathlib
+ import re
+ import subprocess
+ import sys
+ 
+ ROOT = pathlib.Path(__file__).resolve().parents[2]
+-VCVARS = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
++VCVARS = os.environ.get("YOTEI_VCVARS", r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat")
+ # Kyty core sources the hybrid branch changes: compiled here with kyty_emulator's flags, their
+ # objects replace the emulator's in the link (the emulator build directory stays as it is).
+ HYBRID_SOURCES = ("src/kernel/memory.cpp",)
+-LLVM = pathlib.Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin")
++# The same clang that built kyty_emulator: pass its bin folder in YOTEI_LLVM_BIN.
++LLVM = pathlib.Path(os.environ.get("YOTEI_LLVM_BIN", r"C:\Program Files\LLVM\bin"))
+ 
+ 
+ def vs_environment():
+diff --git a/tools/hybrid/gen_kyty_gpu_exports.py b/tools/hybrid/gen_kyty_gpu_exports.py
+index 0522828e..999502bb 100644
+--- a/tools/hybrid/gen_kyty_gpu_exports.py
++++ b/tools/hybrid/gen_kyty_gpu_exports.py
+@@ -17,10 +17,11 @@ import sys
+ 
+ ROOT = pathlib.Path(__file__).resolve().parents[2]
+ LIBRARIES = ("libSceAgc.prx", "libSceAgcDriver.prx", "libSceVideoOut.prx", "libkernel.prx")
+-KYTY_SOURCES = ("src/libs/libAgcDriver.cpp", "src/libs/libVideoOut.cpp", "src/libs/libKernel.cpp")
++KYTY_SOURCES = ("src/libs/libAgcDriver.cpp", "src/libs/libVideoOut.cpp",
++                "src/libs/libVideoOutVrrStatus.cpp", "src/libs/libKernel.cpp")
+ # libkernel: only the direct-memory side moves to Kyty (it owns GPU-visible memory in the hybrid);
+ # flexible memory, files, threads and the rest stay in AnyPS5's libkernel.
+-KERNEL_MEMORY = re.compile(r"Memory::Kernel(MapFlexibleMemory|MapNamedFlexibleMemory|AvailableFlexibleMemorySize|ConfiguredFlexibleMemorySize|AllocateDirectMemory|AllocateMainDirectMemory|DirectMemoryQuery|GetDirectMemorySize|MapDirectMemory|MapDirectMemory2|MapNamedDirectMemory|ReleaseDirectMemory|Mprotect|Munmap|VirtualQuery|SetVirtualRangeName|ClearVirtualRangeName)$")
++KERNEL_MEMORY = re.compile(r"Memory::Kernel(CheckedReleaseDirectMemory|BatchMap2|MapFlexibleMemory|MapNamedFlexibleMemory|AvailableFlexibleMemorySize|ConfiguredFlexibleMemorySize|AllocateDirectMemory|AllocateMainDirectMemory|DirectMemoryQuery|GetDirectMemorySize|MapDirectMemory|MapDirectMemory2|MapNamedDirectMemory|ReleaseDirectMemory|Mprotect|Munmap|VirtualQuery|SetVirtualRangeName|ClearVirtualRangeName)$")
+ 
+ # Argument layouts compared with AnyPS5's declarations (Submit/include/Dcb.hpp, Acb.hpp,
+ # Resource/src/Registration.cpp): same Packet struct, same return values.
