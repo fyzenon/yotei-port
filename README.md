@@ -14,7 +14,20 @@ The PS5 and the PC share the same CPU architecture (x86-64), so the game binary 
 
 Big steps only, newest first.
 
-### 2026-12-23: you can play in the open world
+### 2026-12-23: first gameplay clip
+
+[![Riding through the golden field, 10 seconds](videos/golden-field-ride.webp)](videos/golden-field-ride.mp4)
+
+This is real gameplay from our PC port. Click the picture for the 1080p video (10 seconds, no sound).
+
+- **The open world is playable:** boot, menus, saves, the map and riding around all work.
+- **The picture is much cleaner and sharper** than in our earlier builds.
+- **Controllers work,** and so do mouse and keyboard.
+- **Speed today:** about 15 to 30 fps in the open world, and around 20 fps in this clip. The flower fields are the heaviest part so far. PC: RTX 4070 Ti, i7-13700KF, 32 GB RAM.
+- **Still being fixed:** short freezes, high memory use, and a crash that sometimes happens when loading into the world.
+- **Next:** a proper test build.
+
+### 2026-12-23, earlier: you can play in the open world
 
 ![The open world](screenshots/04-open-world.jpg)
 
@@ -43,7 +56,7 @@ The game boots, loads a save and is playable in the open world. Stability and sp
 | Area | State |
 |---|---|
 | Boot, intro video, menus | ✅ works |
-| Loading a save, open world | ✅ playable, about 23 to 27 fps |
+| Loading a save, open world | ✅ playable, about 15 to 30 fps; loading into the world sometimes crashes |
 | Faces, textures, lighting | ✅ look right in the scenes we checked |
 | Saves | ✅ works |
 | Keyboard and mouse | ✅ works |
