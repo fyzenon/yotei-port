@@ -16,9 +16,9 @@ Big steps only, newest first.
 
 ### 2026-12-23: first gameplay clip
 
-[![Riding through the golden field, 10 seconds](videos/golden-field-ride.webp)](videos/golden-field-ride.mp4)
+![Riding through the golden field, 10 seconds](videos/golden-field-ride.webp)
 
-This is real gameplay from our PC port. Click the picture for the 1080p video (10 seconds, no sound).
+This is real gameplay from our PC port. [Download the 1080p video](https://github.com/rwwo8/yotei-port/raw/main/videos/golden-field-ride.mp4) (10 seconds, no sound, 9 MB).
 
 - **The open world is playable:** boot, menus, saves, the map and riding around all work.
 - **The picture is much cleaner and sharper** than in our earlier builds.
