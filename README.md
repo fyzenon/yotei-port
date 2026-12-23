@@ -10,29 +10,52 @@ The PS5 and the PC share the same CPU architecture (x86-64), so the game binary 
 
 > **No game files are in this repository, and none ever will be.** You need your own PS5 and your own dump. This repo only contains our patches and notes.
 
+## 📢 Update status
+
+Big steps only, newest first.
+
+### 2026-12-23: you can play in the open world
+
+![The open world](screenshots/04-open-world.jpg)
+
+| Golden field | Faces |
+|---|---|
+| ![A field at the start area](screenshots/05-golden-field.jpg) | ![The hero's face](screenshots/06-face.jpg) |
+
+- **The open world is playable.** Boot, menus, saves, the map and the world all work.
+- **The picture is smooth and clear.** Faces, grass, clothes and lighting are drawn as they should be.
+- **Motion is much smoother.** The time between two shown frames now changes by about 3 ms from frame to frame. It was about 14 ms.
+- **Controllers and vibration work.** Vibration follows the game's own setting.
+- **Speed today:** about 23 to 27 fps in the open world on an RTX 4070 Ti and i7-13700KF, with a shorter draw distance than on PS5. Heavy story scenes are slower.
+- **Still open:** short freezes when a new area loads, high memory use (about 24 GB), flowers that appear late, some flicker on far buildings, and a white area in the sky after closing the map.
+- **Next:** stability and frame rate, then a test build for everyone. The new code comes with that build and is not in this repository yet.
+
 ## 🙌 We need help
 
-The game boots, plays its intro and reaches the menus with the 3D world behind them. Getting into the game itself is what is left, and more hands will get us there faster.
+The game boots, loads a save and is playable in the open world. Stability and speed are what is left, and more hands will get us there faster.
 
 **The goal is a port that does not stutter, smoother than AstroHybrid.** The main rule is reverse engineering first: find out what the game really does, then fix it.
 
 **Start here → [CONTRIBUTING.md](CONTRIBUTING.md)** (how to build it and send a change) and the [open issues](https://github.com/rwwo8/yotei-port/issues) (what to work on). Everyone whose work is merged is credited in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
-## Status (2026-12-17)
+## Status (2026-12-23)
 
 | Area | State |
 |---|---|
-| Boot, Sony logo, intro video | ✅ works |
-| Loading spinner gate (entitlements) | ✅ fixed |
-| Bonus / gift screens, "Select an Experience" menu | ✅ reached, 3D world renders behind the menu (≈18–30 fps) |
-| Graphics-mode screen | ✅ reached |
-| World load after choosing a mode | 🟡 starts (ambience and audio stream in), then stalls while the NVIDIA driver compiles the world's shaders for the first time |
-| Keyboard input | ✅ works (AnyPS5 key bindings through the bridge) |
-| Controller (GameSir, XInput) | ❌ Windows reads it, but Kyty's SDL never connects it yet — under investigation |
-| Shader pre-compile / pipeline cache / journal | ✅ on by default in our run script |
-| Playable | ❌ not yet |
+| Boot, intro video, menus | ✅ works |
+| Loading a save, open world | ✅ playable, about 23 to 27 fps |
+| Faces, textures, lighting | ✅ look right in the scenes we checked |
+| Saves | ✅ works |
+| Keyboard and mouse | ✅ works |
+| Controllers, vibration | ✅ works |
+| Shader preparation and cache | ✅ on by default |
+| Draw distance | 🟡 shorter than on PS5, to keep the frame rate up |
+| Far buildings, sky after closing the map | 🟡 can flicker or turn white |
+| Memory use | 🟡 about 24 GB, 32 GB of RAM recommended |
+| Heavy story scenes | 🟡 slow |
+| Test build for everyone | ❌ not yet |
 
-## Screenshots (Kyty window, RTX 4070 Ti)
+## Older screenshots (2026-12-17)
 
 | Gift screen | Select an Experience (3D world behind the menu) | Graphics mode |
 |---|---|---|
