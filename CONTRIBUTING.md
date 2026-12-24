@@ -62,7 +62,7 @@ run\run.cmd
 
 **The loading spinner never ends?** The game is waiting for an add-on entitlement. AnyPS5 reads the ones you own from `run\anyps5-entitlements.ini`, one label per line.
 
-**Controls today:** arrow keys move, Enter or Space is ✕. Controllers do not work yet; that is one of the open issues.
+**Controls:** keyboard, mouse and controllers work. Arrow keys move, Enter or Space is ✕, and vibration follows the game's setting.
 
 ## Send your change
 
