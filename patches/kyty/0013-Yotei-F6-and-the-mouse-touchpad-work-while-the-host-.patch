@@ -1,0 +1,114 @@
+From cb5130029909956b98fb1f2bf1492539e01abecd Mon Sep 17 00:00:00 2001
+From: fyzenon <fyzenon@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 12:27:55 -0600
+Subject: [PATCH] Yotei: F6 and the mouse touchpad work while the host owns the
+ window input
+
+The hybrid bridge (commit "bridge ABI 1.5", patch 0012) sets g_input:
+ForwardWindowInput sends SDL keyboard and mouse events to the host and
+consumes them. Kyty's own F6 toggle is in DefaultKeyboardInput
+(hostInput.cpp) and is reached only from HostInputKey, which
+GameEventKeyboard calls only when g_input is null; the touchpad calls for
+the mouse sit in GameEventMouse, which the consumed mouse events never
+reach. So in the hybrid build F6 does nothing and the left mouse button
+cannot draw on the touchpad. In run 8 on the dev build the writing prompt
+was on screen and injected touchpad contacts and strokes moved the prompt
+hint but drew no ink.
+
+ForwardWindowInput now handles SDLK_F6 itself (down, not repeat): it calls
+HostInputToggleTouchPadMode, and when that turned the mode on it releases a
+host capture (g_input(0, 0, 0) and relative mouse mode off), because the
+touchpad position is the absolute pointer. While HostInputTouchPadModeActive()
+is true, left button down/up go to HostInputMouseTouchPad with the event's
+x/y, and motion goes to HostInputMouseTouchPad (while held) or
+HostInputMouseMotion; those events are consumed instead of going to the
+host. The input relay (Relay in kytyGpuBridge.cpp) already publishes Kyty's
+pad state, touch included, to the host every 4 ms, so the contacts reach the
+game the same way a gamepad's do. F6 again gives keyboard and mouse back to
+the host.
+
+Needs a play test: in the hybrid build, at the "USE [touchpad] TO WRITE
+THEIR NAMES" prompt, press F6, hold the left mouse button and draw; press F6
+again for normal mouse input.
+---
+ .../presentation/window/hostInput.cpp         |  5 ++++
+ src/graphics/presentation/window/hostInput.h  |  1 +
+ src/graphics/presentation/window/window.cpp   | 25 +++++++++++++++++++
+ 3 files changed, 31 insertions(+)
+
+diff --git a/src/graphics/presentation/window/hostInput.cpp b/src/graphics/presentation/window/hostInput.cpp
+index 10ea3afc..830edebc 100644
+--- a/src/graphics/presentation/window/hostInput.cpp
++++ b/src/graphics/presentation/window/hostInput.cpp
+@@ -889,6 +889,11 @@ void HostInputToggleTouchPadMode() {
+ 	HostInputSetTouchPadMode(enabled);
+ }
+ 
++bool HostInputTouchPadModeActive() {
++	std::scoped_lock lock(g_touchpad_mutex);
++	return g_mouse_touchpad.enabled;
++}
++
+ void HostInputToggleGamepadTouchPad(int id) {
+ 	bool mouse_mode = false;
+ 	{
+diff --git a/src/graphics/presentation/window/hostInput.h b/src/graphics/presentation/window/hostInput.h
+index 53e94640..4206a97f 100644
+--- a/src/graphics/presentation/window/hostInput.h
++++ b/src/graphics/presentation/window/hostInput.h
+@@ -30,6 +30,7 @@ void               HostInputPadTrigger(int id, bool left, int value);
+ void               HostInputDisconnectGamepad(int id);
+ void               HostInputSetTouchPadMode(bool enabled);
+ void               HostInputToggleTouchPadMode();
++[[nodiscard]] bool HostInputTouchPadModeActive();
+ void               HostInputToggleGamepadTouchPad(int id);
+ [[nodiscard]] bool HostInputGamepadDrawButton(int id, bool down);
+ [[nodiscard]] bool HostInputGamepadAxis(int id, bool horizontal, int value);
+diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
+index 3c070972..0596c3de 100644
+--- a/src/graphics/presentation/window/window.cpp
++++ b/src/graphics/presentation/window/window.cpp
+@@ -533,15 +533,40 @@ static bool ForwardWindowInput(SDL_Window* window, const SDL_Event& event) {
+ 			    (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+ 				return false;
+ 			}
++			// F6 turns the mouse into a touchpad. Kyty's own keyboard mapping is off while the
++			// host owns the window input, so the switch has to happen here.
++			if (event.key.key == SDLK_F6) {
++				if (event.key.down && !event.key.repeat) {
++					HostInputToggleTouchPadMode();
++					if (HostInputTouchPadModeActive()) {
++						// The touchpad reads the absolute pointer position; let go of a host capture first.
++						g_input(0, 0, 0);
++						SDL_SetWindowRelativeMouseMode(window, false);
++					}
++				}
++				return true;
++			}
+ 			if (!event.key.repeat) {
+ 				capture = g_input(1, event.key.scancode, event.key.down);
+ 			}
+ 			break;
+ 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+ 		case SDL_EVENT_MOUSE_BUTTON_UP:
++			if (event.button.button == SDL_BUTTON_LEFT && HostInputTouchPadModeActive()) {
++				HostInputMouseTouchPad(event.button.down, event.button.x, event.button.y);
++				return true;
++			}
+ 			capture = g_input(2, event.button.button, event.button.down);
+ 			break;
+ 		case SDL_EVENT_MOUSE_MOTION:
++			if (HostInputTouchPadModeActive()) {
++				if ((event.motion.state & SDL_BUTTON_LMASK) != 0) {
++					HostInputMouseTouchPad(true, event.motion.x, event.motion.y);
++				} else {
++					HostInputMouseMotion(event.motion.x, event.motion.y);
++				}
++				return true;
++			}
+ 			g_input(3, static_cast<int>(event.motion.xrel), static_cast<int>(event.motion.yrel));
+ 			break;
+ 		case SDL_EVENT_MOUSE_WHEEL: {
+-- 
+2.56.0.windows.2
+
