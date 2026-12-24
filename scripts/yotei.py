@@ -145,6 +145,20 @@ def build_shim(library, nids):
         f"/OUT:{RUN / 'libs' / library}", f"/IMPLIB:{work / (library + '.lib')}", obj)
 
 
+def entitlements_note():
+    """Warn when the add-on entitlement file is missing.
+
+    AnyPS5 reads the add-on labels the dump owns from anyps5-entitlements.ini
+    beside the executable (or ANYPS5_ENTITLEMENTS). Without the file the game
+    stays on the loading spinner because its entitlement check finds nothing.
+    """
+    ini = RUN / "anyps5-entitlements.ini"
+    if ini.is_file() or os.environ.get("ANYPS5_ENTITLEMENTS"):
+        return
+    print(f"note: {ini} is missing. If the game stays on the loading spinner, it is waiting for an"
+          " add-on entitlement: put the add-on labels your dump owns in that file, one per line (see CONTRIBUTING.md).")
+
+
 def game(dump):
     dump = pathlib.Path(dump).resolve()
     if not (dump / "eboot.bin").is_file():
@@ -181,6 +195,7 @@ def game(dump):
         build_shim(library, [nid for nid, owner in nids if owner == library])
     shutil.copyfile(ROOT / "scripts/run.cmd", RUN / "run.cmd")
     run("icacls", exe, "/setintegritylevel", "low", "/q")
+    entitlements_note()
     print(f"ready: {RUN / 'run.cmd'}")
 
 
