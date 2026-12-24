@@ -121,8 +121,12 @@ def build_kyty():
     shutil.which("glslangValidator") or tool("glslang")
     env, path = cmd_environment(bat)
     env |= {"PATH": f"{clang.parent}{os.pathsep}{path}", "YOTEI_LLVM_BIN": str(clang.parent), "YOTEI_VCVARS": bat}
+    # WinLibs ships ccache and Kyty enables it; ccache then gives back the SDL3 precompiled header from an older
+    # build (it still carries the old SDL_build_config.h time) and clang-cl rejects it after a rebuild. Empty
+    # launchers turn ccache off (see Kyty's CMakeLists.txt).
     run("cmake", "-S", UP / "kyty", "-B", BUILD / "kyty", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         f"-DCMAKE_C_COMPILER={clang.as_posix()}", f"-DCMAKE_CXX_COMPILER={clang.as_posix()}", "-DKYTY_BUILD_LAUNCHER=OFF",
+        "-DCMAKE_C_COMPILER_LAUNCHER=", "-DCMAKE_CXX_COMPILER_LAUNCHER=",
         f"-DPython3_EXECUTABLE={pathlib.Path(sys.executable).as_posix()}", env=env)
     run("cmake", "--build", BUILD / "kyty", "--target", "kyty_emulator", env=env)
     run(sys.executable, "tools/hybrid/build_kyty_gpu.py", BUILD / "kyty", BUILD / "kyty_gpu", cwd=UP / "kyty", env=env)
