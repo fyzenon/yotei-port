@@ -32,8 +32,24 @@ HOST_FORWARDS = {"libSceAgcDriver.prx": {"doCCHPPfxkI": "astrohybrid_host.AstroH
 os.environ["PATH"] = os.pathsep.join([str(p) for p in (TOOLS / "mingw64/bin", TOOLS / "llvm/bin", TOOLS / "ninja", TOOLS / "glslang/bin")
                                       if p.is_dir()] + [os.environ["PATH"]])
 
-# Both builds download FFmpeg. The CMake inside WinLibs has no CA bundle of its own: use the one from Git for Windows.
-for bundle in pathlib.Path(r"C:\Program Files\Git").glob("*64/etc/ssl/certs/ca-bundle.crt"):
+
+def ca_bundle():
+    """The CA bundle for the FFmpeg download in both CMake builds: CMake carries none, so borrow Git's."""
+    roots = []
+    git = shutil.which("git")
+    if git:
+        prefix = pathlib.Path(git).resolve().parent.parent
+        roots += [prefix, prefix / "mingw64", prefix / "ucrt64"]
+    roots += [pathlib.Path(r"C:\Program Files\Git") / sub for sub in ("mingw64", "ucrt64")]
+    for root in roots:
+        for relative in ("etc/ssl/certs/ca-bundle.crt", "ssl/certs/ca-bundle.crt"):
+            bundle = root / relative
+            if bundle.is_file():
+                return bundle
+    return None
+
+
+if bundle := ca_bundle():
     os.environ.setdefault("SSL_CERT_FILE", str(bundle))
 
 
