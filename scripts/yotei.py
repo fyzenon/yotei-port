@@ -108,6 +108,9 @@ def game(dump):
     dump = pathlib.Path(dump).resolve()
     if not (dump / "eboot.bin").is_file():
         sys.exit(f"not a game dump (no eboot.bin): {dump}")
+    missing = [p for p in (BUILD / "anyps5/core/relinker/relinker.exe", BUILD / "kyty_gpu/kyty_gpu.dll") if not p.is_file()]
+    if missing:
+        sys.exit(f"{missing[0]} not found: run `python scripts/yotei.py build` first")
     if RUN == dump or dump in RUN.parents or RUN in dump.parents:
         sys.exit("the run folder must not overlap the dump")
     (RUN / "libs").mkdir(parents=True, exist_ok=True)
