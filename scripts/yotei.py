@@ -152,7 +152,7 @@ def game(dump):
         sys.exit("the run folder must not overlap the dump")
     (RUN / "libs").mkdir(parents=True, exist_ok=True)
     app0 = RUN / "app0"
-    if not app0.exists():
+    if not os.path.lexists(app0):
         # Low label first, junction second: the label must never reach the dump.
         run("icacls", RUN, "/grant", f"{os.environ['USERNAME']}:(OI)(CI)F", "/q")
         run("icacls", RUN, "/setintegritylevel", "(OI)(CI)low", "/q")
