@@ -1,0 +1,70 @@
+From 36e120c4c52054479d723b46de68d7fff8112697 Mon Sep 17 00:00:00 2001
+From: fyzenon <fyzenon@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:16:04 -0600
+Subject: [PATCH] Yotei: stderr log of the mouse touchpad contact points and
+ mode changes
+
+Kyty's graphics LOGF lines do not reach the captured stderr of the hybrid host, so the contact points the mouse touchpad sends could not be read from a run log. Print one line per contact (pointer, window size, pad x,y in 1920x943 units, normalized x,y) and one line per mode change to stderr. Diagnostic only; no behaviour change.
+---
+ .../presentation/window/hostInput.cpp         | 23 +++++++++++++------
+ 1 file changed, 16 insertions(+), 7 deletions(-)
+
+diff --git a/src/graphics/presentation/window/hostInput.cpp b/src/graphics/presentation/window/hostInput.cpp
+index 830edebc..c576d50f 100644
+--- a/src/graphics/presentation/window/hostInput.cpp
++++ b/src/graphics/presentation/window/hostInput.cpp
+@@ -13,6 +13,7 @@
+ #include <array>
+ #include <cmath>
+ #include <cstddef>
++#include <cstdio>
+ #include <cstdlib>
+ #include <mutex>
+ #include <string>
+@@ -390,6 +391,8 @@ void RecordMouseTouchPadPosition(float x, float y) {
+ 	if (g_mouse_window != nullptr) {
+ 		SDL_GetWindowSize(g_mouse_window, &width, &height);
+ 	}
++	const float pointer_x = x;
++	const float pointer_y = y;
+ 	if (width > 0 && height > 0) {
+ 		x = std::clamp(x / static_cast<float>(width), 0.0f, 1.0f);
+ 		y = std::clamp(y / static_cast<float>(height), 0.0f, 1.0f);
+@@ -398,14 +401,19 @@ void RecordMouseTouchPadPosition(float x, float y) {
+ 		y = 0.5f;
+ 	}
+ 
+-	std::scoped_lock lock(g_touchpad_mutex);
+-	if (!g_mouse_touchpad.enabled) {
+-		return;
++	{
++		std::scoped_lock lock(g_touchpad_mutex);
++		if (!g_mouse_touchpad.enabled) {
++			return;
++		}
++		g_mouse_touchpad.x              = x;
++		g_mouse_touchpad.y              = y;
++		g_mouse_touchpad.position_valid = true;
++		g_mouse_touchpad.revision++;
+ 	}
+-	g_mouse_touchpad.x              = x;
+-	g_mouse_touchpad.y              = y;
+-	g_mouse_touchpad.position_valid = true;
+-	g_mouse_touchpad.revision++;
++	// The touchpad contact this pointer gives: finger 1 of the host pad, in the 1920 x 943 touchpad units.
++	std::fprintf(stderr, "Mouse touchpad contact: pointer=%.0f,%.0f window=%dx%d pad=%.0f,%.0f norm=%.4f,%.4f\n",
++	             pointer_x, pointer_y, width, height, x * 1920.0f, y * 943.0f, x, y);
+ }
+ 
+ bool TouchPadModeActive() {
+@@ -878,6 +886,7 @@ void HostInputSetTouchPadMode(bool enabled) {
+ 		LOGF("Failed to restore mouse cursor after touchpad mode: %s\n", SDL_GetError());
+ 	}
+ 	LOGF("Mouse touchpad mode: %s\n", enabled ? "enabled" : "disabled");
++	std::fprintf(stderr, "Mouse touchpad mode: %s\n", enabled ? "enabled" : "disabled");
+ }
+ 
+ void HostInputToggleTouchPadMode() {
+-- 
+2.56.0.windows.2
+

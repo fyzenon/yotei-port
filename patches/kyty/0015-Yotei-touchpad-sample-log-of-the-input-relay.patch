@@ -1,0 +1,49 @@
+From cb3a73a8ebe97c902e4fa9dc6ad2f011c70c0c51 Mon Sep 17 00:00:00 2001
+From: fyzenon <fyzenon@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:48:52 -0600
+Subject: [PATCH] Yotei: touchpad sample log of the input relay (patch 0015)
+
+---
+ src/hybrid/kytyGpuBridge.cpp | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/hybrid/kytyGpuBridge.cpp b/src/hybrid/kytyGpuBridge.cpp
+index 039b2d2e..4b254514 100644
+--- a/src/hybrid/kytyGpuBridge.cpp
++++ b/src/hybrid/kytyGpuBridge.cpp
+@@ -268,6 +268,17 @@ void ApplyPadOutput(int handle, uint32_t& seen, KytyGpuPadOutput& applied) {
+ 	applied      = out;
+ }
+ 
++// Local debug switch (KYTY_TRACE_TOUCHPAD=1): one stderr line per 4 ms pad sample from the relay,
++// with the touchpad contact point, contact state and click bit, to check that mouse touchpad input
++// reaches the game. No behaviour change; off unless the variable is set to a non-zero value.
++bool TouchPadSampleTrace() {
++	static const bool enabled = [] {
++		const char* value = std::getenv("KYTY_TRACE_TOUCHPAD");
++		return value != nullptr && value[0] != '\0' && value[0] != '0';
++	}();
++	return enabled;
++}
++
+ void Relay() {
+ 	namespace Controller = Libs::Controller;
+ 	if (Controller::PadInit() != 0) {
+@@ -305,6 +316,14 @@ void Relay() {
+ 				state.touch[i].y      = data.touch_data.touch[i].y;
+ 				state.touch[i].id     = data.touch_data.touch[i].id;
+ 			}
++			if (TouchPadSampleTrace()) {
++				std::fprintf(stderr,
++				             "Touchpad sample: contact=%u x=%u y=%u id=%u click=%u buttons=%08x second=%u x2=%u y2=%u\n",
++				             state.touch[0].active, state.touch[0].x, state.touch[0].y, state.touch[0].id,
++				             (state.buttons & Controller::PAD_BUTTON_TOUCH_PAD) != 0 ? 1u : 0u,
++				             static_cast<unsigned>(state.buttons), state.touch[1].active, state.touch[1].x,
++				             state.touch[1].y);
++			}
+ 			g_host.publish_pad(g_host.user, 0, &state);
+ 		}
+ 		ApplyPadOutput(handle, output_seen, output_applied);
+-- 
+2.56.0.windows.2
+

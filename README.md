@@ -86,6 +86,8 @@ The patches apply in order on public commits: AnyPS5 `319621ba2e` and KytyPS5 `7
 - **Kyty: flip-pending fix** — the render thread no longer spins on `sceVideoOutIsFlipPending`.
 - **Kyty + AnyPS5: input bridge** — the window's keyboard and mouse reach the game through AnyPS5's own bindings (ABI 1.5).
 - **AnyPS5: memory calls and trace lines** — `CheckedReleaseDirectMemory` and `BatchMap2` go to Kyty; trace lines for the video decoder (patch 0005).
+- **Kyty: F6 and the mouse touchpad** — while the host owns the window input, F6 switches the mouse to the touchpad and the contacts reach the game through the pad relay (patch 0013).
+- **Kyty: test-build logging** — stderr log of the mouse touchpad contact points and mode changes (patch 0014), and a touchpad sample log of the input relay (patch 0015).
 
 ## How it works
 
