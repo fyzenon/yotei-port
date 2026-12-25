@@ -85,6 +85,7 @@ The patches apply in order on public commits: AnyPS5 `319621ba2e` and KytyPS5 `7
 - **Kyty: FLAT/GLOBAL memory** — 16-bit (D16) loads, and compute shaders that write through a raw address. Those used to abort; now they write through BDA and record the written pages (compute only; other stages still refuse).
 - **Kyty: flip-pending fix** — the render thread no longer spins on `sceVideoOutIsFlipPending`.
 - **Kyty + AnyPS5: input bridge** — the window's keyboard and mouse reach the game through AnyPS5's own bindings (ABI 1.5).
+- **AnyPS5: memory calls and trace lines** — `CheckedReleaseDirectMemory` and `BatchMap2` go to Kyty; trace lines for the video decoder (patch 0005).
 
 ## How it works
 
