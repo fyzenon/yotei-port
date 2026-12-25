@@ -1,0 +1,37 @@
+From 55ea8bf2e945db665bd529148365e5b52b5b9485 Mon Sep 17 00:00:00 2001
+From: Fyzenon <fyzenon@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:05:50 -0600
+Subject: [PATCH] Yotei: UploadCopies never waits for the staging ring inside
+ the tracker upload callback
+
+Found with the test build: a 128 MiB upload ring made the world load stop with
+"memory tracker re-entered from upload callback" (memoryTracker.h CheckNotInUploadCallback).
+UploadCopies runs inside ForEachUploadRange (bufferCache.cpp:3276 -> upload() -> UploadCopies),
+and StreamBuffer::Map waits for the ring by default; the wait submits, the pre-submit hook
+re-enters the tracker. Map(total_size, 4, false) never waits: when the ring is full the
+temporary buffer below UploadCopies is used instead. Tested in the test build with the
+128 MiB ring: the load went through (dirty build, world 120 s, no error).
+---
+ src/graphics/host_gpu/renderer/cache/bufferCache.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+index 07cee45e..86012be4 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+@@ -3499,7 +3499,11 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
+ 	};
+ 	Common::DebugCounters::Add(Common::DebugCounters::Counter::BufferUploadBytes, total_size);
+ 
+-	auto [mapped, base_offset] = m_staging_buffer.Map(total_size, 4);
++	// UploadCopies runs inside the memory tracker upload callback (ForEachUploadRange -> upload() -> here). A ring
++	// wait here would submit with the pre-submit hook, which re-enters the tracker and exits with "memory tracker
++	// re-entered from upload callback" (memoryTracker.h CheckNotInUploadCallback). Never wait inside the callback: a
++	// full ring returns nullptr here and the temporary buffer below is used.
++	auto [mapped, base_offset] = m_staging_buffer.Map(total_size, 4, false);
+ 	if (mapped != nullptr) {
+ 		for (size_t index = 0; index < copies.size(); index++) {
+ 			auto& copy = copies[index];
+-- 
+2.56.0.windows.2
+
