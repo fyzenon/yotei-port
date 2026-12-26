@@ -89,6 +89,7 @@ The patches apply in order on public commits: AnyPS5 `319621ba2e` and KytyPS5 `7
 - **Kyty: F6 and the mouse touchpad** — while the host owns the window input, F6 switches the mouse to the touchpad and the contacts reach the game through the pad relay (patch 0013).
 - **Kyty: test-build logging** — stderr log of the mouse touchpad contact points and mode changes (patch 0014), and a touchpad sample log of the input relay (patch 0015).
 - **Kyty: upload inside the memory tracker callback** — `UploadCopies` no longer waits for the staging ring while the tracker's upload callback runs; a full ring uses the temporary buffer below it (patch 0016).
+- **Kyty: internal render resolution** — `KYTY_GAME_RENDER_RES=native|100|<percent>|<W>x<H>` sets every entry of the game's own dynamic-resolution table (plain pixels) so the 3D scene renders at that size steadily; a percent is that share of 3840x2160 rounded to the nearest even number. The output and the UI stay at 3840x2160 (patch 0017).
 
 ## How it works
 
@@ -114,4 +115,3 @@ Ghost of Yōtei is © Sony Interactive Entertainment / Sucker Punch Productions.
 ## License
 
 GPL-2.0, the same as AnyPS5 and Kyty (see `LICENSE`).
-

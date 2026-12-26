@@ -1,0 +1,126 @@
+From 175aa1eff2130bdcea865383e562b293e8cf1c6e Mon Sep 17 00:00:00 2001
+From: fyzenon <fyzenon@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:30:16 -0600
+Subject: [PATCH] Kyty: internal render resolution through the game's DRS table
+ (KYTY_GAME_RENDER_RES)
+
+The game's own dynamic resolution (DRS) sizes the 3D scene from a 16-entry
+table (version 02.002.000: address 0x1ef8190, pairs of width and height in
+plain pixels; the default table is 3840x2160 at index 0 down to 1920x1080 at
+index 15, in steps of 128x72). KYTY_GAME_RENDER_RES=native|100|<percent>|<W>x<H>
+sets all 16 entries to the chosen size, so the scene renders at that size
+steadily whichever index the game picks. The output buffer (3840x2160) and
+the UI drawn at it are not touched; the game's own post chain upscales the
+scene to it. native, 100 or unset writes nothing. The table is written only
+while it still holds the known default values, and is written again if the
+game installs it again later.
+
+An explicit WxH is written unchanged (1..3840 x 1..2160). A percent is that
+share of 3840x2160 rounded to the nearest even number: 75 is 2880x1620, 50
+is 1920x1080, 33 is 1268x712 and 30 is 1152x648. The log line prints the
+size, the percent rounded to the nearest whole number, and the table read
+back after the write. The relay loop polls every 64 calls.
+---
+ src/hybrid/kytyGpuBridge.cpp | 79 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 79 insertions(+)
+
+diff --git a/src/hybrid/kytyGpuBridge.cpp b/src/hybrid/kytyGpuBridge.cpp
+index 4b254514..f07542bc 100644
+--- a/src/hybrid/kytyGpuBridge.cpp
++++ b/src/hybrid/kytyGpuBridge.cpp
+@@ -279,6 +279,84 @@ bool TouchPadSampleTrace() {
+ 	return enabled;
+ }
+ 
++// KYTY_GAME_RENDER_RES=native|100|<percent>|<W>x<H>: custom internal render resolution. The game's own
++// dynamic resolution (DRS) sizes the 3D scene from a 16-entry table (02.002.000: 0x1ef8190, pairs of width and height
++// in plain pixels; the default table is 3840x2160 at index 0 down to 1920x1080 at index 15, steps of 128x72). Every
++// entry is set to the chosen size, so the scene renders at that size steadily whichever index the game picks. The
++// output buffer (3840x2160) and the UI drawn at it are not touched; the game's own post chain upscales the scene to
++// it. native / 100 / unset: nothing written. An explicit WxH is written unchanged (1..3840 x 1..2160); a percent is
++// that share of 3840x2160 rounded to the nearest even number. A value is applied only to the known default table; a
++// table the game writes again later (its installer at 0x11de5a8) is set again. Polls every 64 calls.
++bool WriteGame(uint64_t address, const void* data, size_t size) {
++	auto* target = reinterpret_cast<void*>(address);
++	DWORD old    = 0;
++	if (VirtualProtect(target, size, PAGE_EXECUTE_READWRITE, &old) == 0) return false;
++	std::memcpy(target, data, size);
++	VirtualProtect(target, size, old, &old);
++	return FlushInstructionCache(GetCurrentProcess(), target, size) != 0;
++}
++
++void SetInternalResolution() {
++	const char* text = std::getenv("KYTY_GAME_RENDER_RES");
++	if (text == nullptr || text[0] == '\0' || std::strcmp(text, "native") == 0 || std::strcmp(text, "100") == 0) return;
++	uint32_t w = 0, h = 0;
++	if (std::strchr(text, 'x') != nullptr) {
++		unsigned pw = 0, ph = 0;
++		if (std::sscanf(text, "%ux%u", &pw, &ph) != 2 || pw == 0 || ph == 0) return;
++		w = std::clamp(static_cast<uint32_t>(pw), 1u, 3840u);
++		h = std::clamp(static_cast<uint32_t>(ph), 1u, 2160u);
++	} else {
++		char*        end     = nullptr;
++		const long   percent = std::strtol(text, &end, 10);
++		if (end == text || *end != '\0' || percent < 10 || percent > 100) return;
++		w = static_cast<uint32_t>((3840 * percent + 100) / 200 * 2);
++		h = static_cast<uint32_t>((2160 * percent + 100) / 200 * 2);
++	}
++	static unsigned polls = 0;
++	if ((++polls & 63u) != 0) return;
++	constexpr uint64_t address = 0x1ef8190ull;
++	MEMORY_BASIC_INFORMATION info {};
++	if (VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)) == 0 || info.State != MEM_COMMIT ||
++	    (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 ||
++	    reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize < address + 128) return;
++	const auto* table = reinterpret_cast<const uint32_t*>(address);
++	bool        target = true, known = true;
++	for (uint32_t i = 0; i < 16; ++i) {
++		target &= table[2*i] == w && table[2*i+1] == h;
++		known &= table[2*i] == 128u * (30u - i) && table[2*i+1] == 72u * (30u - i);
++	}
++	static uint32_t last_logged = 0;
++	const uint32_t  key         = (w << 16u) | h;
++	if (target) {
++		if (last_logged != key) {
++			Log(0, "internal resolution %ux%u", w, h);
++			last_logged = key;
++		}
++		return;
++	}
++	if (!known) {
++		if (last_logged != 0xffffffffu) {
++			Log(2, "internal resolution: unknown DRS table (need %ux%u), unchanged", w, h);
++			last_logged = 0xffffffffu;
++		}
++		return;
++	}
++	uint32_t grid[32];
++	for (uint32_t i = 0; i < 16; ++i) {
++		grid[2*i] = w;
++		grid[2*i+1] = h;
++	}
++	const bool ok = WriteGame(address, grid, sizeof(grid));
++	if (ok) {
++		Log(0, "internal resolution %ux%u (%u%% of 3840x2160), table readback %ux%u .. %ux%u", w, h,
++		    (w * 100u + 1920u) / 3840u, table[0], table[1], table[30], table[31]);
++		last_logged = key;
++	} else if (last_logged != 0xfffffffeu) {
++		Log(2, "internal resolution: cannot write the DRS table");
++		last_logged = 0xfffffffeu;
++	}
++}
++
+ void Relay() {
+ 	namespace Controller = Libs::Controller;
+ 	if (Controller::PadInit() != 0) {
+@@ -299,6 +377,7 @@ void Relay() {
+ 	uint32_t         output_seen = 0;
+ 	KytyGpuPadOutput output_applied {};
+ 	while (!g_relay_stop.load(std::memory_order_acquire)) {
++		SetInternalResolution();
+ 		Controller::PadData data {};
+ 		if (Controller::PadReadState(handle, &data) == 0) {
+ 			KytyGpuPadState state {};
+-- 
+2.56.0.windows.2
+
